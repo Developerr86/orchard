@@ -1,5 +1,5 @@
-# iPad 3 (GSM) (J2A): identity from public sources
-# (tools/catalog/generate). No Orchard bring-up yet; see docs/device-bring-up.md.
+# iPad 3 (GSM) (J2A): identity, kernel and manual boot prerequisites.
+# Bring-up: docs/bring-up/j2a.md and devices/j2a/bringup/ (2026-12-02, one 32 GB unit, from RAM).
 schema = 1
 kind = "hardware.device"
 
@@ -7,7 +7,58 @@ kind = "hardware.device"
 profile = "j2a"
 name = "iPad 3 (GSM)"
 apple_products = ["iPad3,3"]
+dt_compatible = ["apple,j2aap"]
 
 [match.dfu]
 chip = 0x8945
 board = 0x04
+
+[boot]
+methods = ["jailbreak-kdfu"]
+entries = ["kdfu"]
+# Booted from a jailbroken iOS 9.3.6 with kloader and the J1 kit's staging
+# loader (bringup/kit/scripts/boot-j2a.sh); orchard's launcher does not run this chain yet.
+
+[kernel]
+platform = "apple-armv7"  # kernel/series/apple-armv7, kernel/configs/apple-armv7
+dtb = "s5l8945x-j2a"      # Developerr86/linux j2a-bringup (not yet in OrchardLinux/linux)
+
+[firmware]
+recipe = "firmware.json"
+
+[support]
+status = "supported"
+
+# States: working, untested, missing, none (features.toml).
+# "untested": seen on 2026-12-02 on OrchardLinux/linux armv7 @30699238 built with
+# GCC 11.4 and the J1 kit's config plus the J2A tree (docs/bring-up/j2a.md), but
+# orchard's own clang build has not booted on a J2A yet.
+[features]
+display = "untested" # simplefb on iBoot's scanout, 2048x1536, fbcon rotated to portrait.
+screen_off = "missing"
+backlight = "untested" # PMU WLED on at 1669/2047.
+gpu_desktop = "missing"
+touch = "untested" # Z2 firmware + calibration; corners and drag correct with touchscreen-inverted-y.
+buttons = "missing"
+accelerometer = "missing"
+gyroscope = "missing"
+light_sensor = "missing"
+touch_id = "none"
+storage_read = "untested" # read-only NAND driver + SFTL on 8 KiB pages: iOS's System HFSX mounted read-only.
+storage_write = "missing" # by design for now: the install writes from iOS (P105 model).
+wifi = "untested" # BCM4330 firmware loaded, wlan0 up; association not tried.
+bluetooth_input = "missing"
+bluetooth_audio = "missing"
+cellular = "missing" # baseband (n90) present in the ADT, left unclaimed.
+battery = "missing"
+charging = "untested" # PMU input limit raised to ~1000 mA by the kit's charge-up.
+charging_control = "missing"
+suspend = "missing"
+resume = "missing"
+usb_serial = "untested" # Root shell on ttyGS0.
+usb_network = "untested" # CDC ECM, link-local; bulk NAND dumps at up to 5.9 MB/s.
+usb_host = "untested" # EHCI for the Wi-Fi HSIC.
+audio_output = "missing"
+audio_input = "missing"
+camera = "missing"
+video_decode_hevc = "missing"
