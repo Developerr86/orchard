@@ -21,9 +21,22 @@ mac=$(python3 -I -c "import sys;print(open(sys.argv[1],'rb').read().hex(':'))" $
 rm -rf $OUT; mkdir -p $OUT $DL
 cp -a initramfs/. $OUT/
 mkdir -p $OUT/{dev,proc,sys,tmp,root,var/log,lib/firmware/brcm}
-ln -sf bin/busybox $OUT/init
+# J2A /init: the kit's busybox init unless j2a.root= names a root to switch to (initramfs-j2a/init).
+install -m 0755 initramfs-j2a/init $OUT/init
 echo j2a > $OUT/etc/hostname
 sed -i '' 's/J1: rcS done/J2A: rcS done/' $OUT/etc/init.d/rcS
+# rcS runs once: /init runs it, and busybox init's sysinit runs it again when /init falls back to the kit's shell.
+python3 -I - $OUT/etc/init.d/rcS <<'PY2'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]); lines = p.read_text().splitlines(keepends=True)
+assert lines[0].startswith('#!')
+guard = '[ -e /run/j2a-rcS.done ] && exit 0\n'
+if guard not in lines:
+    lines.insert(1, guard)
+    lines.append(': > /run/j2a-rcS.done\n')
+p.write_text(''.join(lines))
+PY2
 
 [[ -f $DL/$BB_APK ]] || { curl -fsSL --retry 3 -o $DL/$BB_APK.partial $BB_URL && mv $DL/$BB_APK.partial $DL/$BB_APK; }
 tmp=$(mktemp -d); tar -xzf $DL/$BB_APK -C $tmp 2>/dev/null || true

@@ -336,3 +336,91 @@ See ios-tools/PARTITION.md. In short:
 - The emulated GPT disk ends at Data's old end (7741445), not at the media size, so the plan moved down by 52,835 sectors.
 
 **Restart checked (2026-12-02 15:59:38 boot):** iOS booted normally and the user re-jailbroke it. /private/var is mounted (20,072,052 KiB, 12.3 GB free; iOS Settings shows about 11 GB available), `/dev/rdisk0s1s3` is present, and both LwVM header copies are byte-identical to the 15:50 write (ios-tools/after-reboot).
+
+## 2026-12-02 16:35: Omarchy root image, startup step and omarchy kernel built (not yet written or booted)
+- **Root.** omarchy-a's armv7h base (`ref/omarchy-a/out/components/base/d6afe6dcd852eed5`, rootfs.tar.gz 1.04 GB, a020de42…), built by
+  its `tools/build.py` under QEMU through `kit/podman-shim` (hand route, not `orchard build`), then `release/public_root.build`
+  (release j2a-dev-20261202: 2.47 GB, 85,214 entries; serial-getty@ttyGS0, orchard-usb-network, orchard-ssh enabled).
+- **Image.** `kit/omarchy-build/make-root-image.sh`: Orchard's boot/root-image mke2fs.conf (4 KiB, inode 256, metadata_csum,
+  64bit, flex_bg, orphan_file; -m 0 -L root, initialised inode tables and journal), sized to the partition:
+  - **2,097,152 blocks (8 GiB)**, 711,977 used (2.72 GiB) in 7 ranges (`omarchy-j2a-root.map.json`); e2fsck -fn clean;
+  - sha256 **d1b975dc…** (the full 8 GiB). The image lives in the Docker volume `omarchy-j2a-stage` (/root.img), because
+    Docker Desktop's file sharing cannot hold it sparse;
+  - J2A additions (local only): brcmfmac4330.bin; `j2a-touch.service` (kit z2-boot-j1 + J1.mtprops + the unit's mtcal,
+    Restart=always); root autologin on ttyGS0; /etc/orchard/j2a-image.json.
+- **Startup.** `kit/initramfs-j2a/init` is the initramfs /init.
+  - Without `j2a.root=` it is the kit's busybox init.
+  - With it: rcS, charge-up, wait up to 120 s for the device, ext4 ro,noload + tmpfs 40% + overlay, move /dev /proc /sys,
+    then switch_root to /usr/lib/systemd/systemd. The halves are kept at /mnt/j2a-ro and /mnt/j2a-rw.
+  - Any failure falls back to the kit's shell on ttyGS0. rcS is guarded so it runs once.
+- **Kernel.** `VARIANT=omarchy` → `kit/build/j2a-omarchy-staging.bin` (5eb73fb4…): the nandsftl stack, plus DRM + simpledrm
+  + fbdev emulation (FB_SIMPLE hidden; apple-sgx is the mini's MP2, not this MP4), MEMCG, BPF, cgroup BPF, user/net
+  namespaces, FUSE, ZRAM, and `CONFIG_CMDLINE="j2a.root=/dev/applesftl0p3"` with CMDLINE_EXTEND.
+- **Writer.** `kit/omarchy-build/write-root.sh check|write|verify` streams the 7 ranges from the volume to iOS's
+  `dd ibs=65536 obs=1048576 seek=… of=/dev/rdisk0s1s3`, then reads them back on the iPad with openssl.
+  - `check` (read-only) passed: partition 3 'Linux', 5644294-7741445, 2097152 sectors, not mounted.
+  - Range hashes: 2594a370…, 2fc02106…, 8cadc85a…, bcdc83cc…, 8f83fcb8…, c505c8fc…, d1681e74….
+
+## 2026-12-02 16:42–17:05: root written; first Omarchy boot attempt
+- **Write.** `write-root.sh write` wrote all 7 ranges at 7.2 MB/s (range 0: 2,769,182,720 bytes in 382 s). `verify` (after
+  fixing the read-back loop: ssh -n, or ssh eats the range list) compared **all 7 ranges on /dev/rdisk0s1s3 equal to the
+  image**.
+- **Boot.** `STAGING=build/j2a-omarchy-staging.bin` booted at 16:54:12 and the gadget was up at 16:54:27.
+  - `simpledrm` initialised: `[drm] Initialized simpledrm 1.0.0 for bdb00000.framebuffer`, `fb0: simpledrmdrmfb`.
+  - j2a.root reached /init (CMDLINE_EXTEND works).
+  - **But `apple-sftl … probe … failed with error -74` (EBADMSG) at 9.9 s**: no applesftl0, so /init waited 120 s and fell
+    back to the kit's shell as designed.
+  - The shell answered once: uptime 2 min, the dmesg above. Later the Mac's `open()` of the ACM port blocked with no holder
+    on the Mac, so the device side appears hung.
+- **Likely cause of the EBADMSG.** The media changed since the validated dumps: two clean iOS shutdowns (new checkpoints)
+  and the 2.8 GB write. This needs a fresh dump of heads, tails and context through the read-only MTD kernel, then the
+  harness with the EBADMSG trace.
+- **The photo of the panel** (`logs2.jpeg`, user's) shows Linux was not hung. The SFTL ran during driver init for about 9 s (the
+  gadget came up at 9.9 s instead of 0.9 s), /init waited from 10.7 s and fell back at 131.4 s, and the kit's touch bootload
+  ran. At 524.7 s `dwc2 … dwc2_hsotg_ep_sethalt(ep0, 1)`: the gadget stalled EP0 on a request from the Mac's repeated
+  port opens, which is why macOS blocked in open(). A cable replug would have cleared it; the user restarted iOS instead.
+- **Prepared for the diagnosis:** `VARIANT=sftltrace` → `kit/build/j2a-sftltrace-staging.bin` (75d9ea44…). It is nandsftl
+  with all 92 -EBADMSG sites of apple-sftl-core.c logging `apple-sftl: EBADMSG at core.c:N (func)`. The edit is applied in the
+  build container for that build only and restored by a trap; the volume tree stays clean. Next boot: read dmesg, then dump
+  heads/tails/context over ECM for the harness. Serial: one long-lived session, no repeated opens (EP0 stall).
+
+## 2026-12-02 17:30–18:10: why the SFTL rejected the media, and the fix
+- **Trace boot.** `j2a-sftltrace-staging.bin`: the real rejection is `EBADMSG at core.c:1158 (sftl_check_context_remnant)`,
+  which is line 1157 of the committed file, `if (sequence >= selected) return -EBADMSG;`.
+- **Session 3 dumps** (nand/session3, fresh only, indexed by `tools/storeidx3.py`):
+  - heads: 286 changed since session 2; the context moved 978 → **625** (sequence 0x18bc62de…0x18bc632f, 82 chunks,
+    names {625, 733}, map complete at 7812516);
+  - 733 is the erased reserved site;
+  - VFL SLC 2040/2041, tails, the open blocks 475/761/1747, and 66 fetched pages.
+- **The cause.** Block **1747** has role CONTEXT in the new block table but now holds journal data written after the
+  checkpoint: kind 1, **flag 1** (GC move), sequence 0x18bc7362, user epoch 0x15ec. sftl_user_epoch_valid allowed an older
+  epoch only for flag 0 (relocation), so sftl_journal_meta refused the page and the remnant check rejected the medium.
+- **Fix.** Linux fork `f3f5ab072`, `mtd: apple-sftl: Accept moved data's user epoch on the 32 GB layout`:
+  geometry flag `moved_epochs` (sftl_32gb only); kind 1 flag 1 key < lpages → epoch ≤ sequence >> 16.
+- **Result (harness, fresh data).** Mount OK: 15,464 page reads, 26,896 runs, checkpoint 0x18bc632f, journal 0x18bd23cb.
+  - lpage 0 == the current 3-partition LwVM header.
+  - **LwVM partition 3 = physical chunks 691-946, so its block k is SFTL lpage 691*8192 + k** (not GPT sector 5644294 +
+    k). Its blocks 0-3 and 676069 equal the image (ext4 magic 53ef at 0x438).
+- Rebuilt `kit/build/j2a-omarchy-staging.bin` (b86602f3…) from the branch with the fix.
+
+## 2026-12-02 17:57: Omarchy A runs from the iPad3,3's own flash
+`STAGING=build/j2a-omarchy-staging.bin` (with the moved-epoch fix):
+- SFTL loaded the live media at 15.3 s, read-only: sequence 415092769, `applesftl0: LwVM: p1 p2 p3` (p3 contiguous,
+  registered directly).
+- /init found `/dev/applesftl0p3` at once; EXT4 ro (no journal replay), tmpfs overlay, then switch_root to systemd.
+- Serial: `Omarchy 6.12.0 (ttyGS0)`, `omarchy-ipad login: root (automatic login)`.
+- Running: greetd, labwc, quickshell (`qs … shell.qml`), omarchy-keyboard, wvkbd, omarchy-powerd, j2a-touch.
+  Memory 234 MB used of 948; zram swap 1.9 GB.
+- The panel: boot log, black for about 2 min (software start-up and omarchy-pacman-init populating the keyring), then
+  the Omarchy home screen.
+- **Orientation.** wlroots drove the output landscape (2048x1536, transform normal, scale 2) while touch is portrait.
+  `wlr-randr --output Unknown-1 --transform 90` was upside down; **`--transform 270` is upright (home button at the
+  bottom) and touch lands where tapped**: the user opened the app drawer (Files, Firefox, Foot, Omacalc, Omactivity,
+  Settings).
+  - Applied live only. To persist it, the J2A image needs a labwc autostart `wlr-randr --transform 270`; Omarchy has no
+    orientation data for this board.
+- **Very slow.** No GPU: simpledrm + wlroots pixman at 1536x2048x32 on the 1 GHz A9s, and quickshell rasterising in
+  software. At idle `qs` uses about 8 % and labwc about 4 % CPU.
+- **Failed units.** `orchard-ssh` (no /usr/bin/dropbear) and `orchard-usb-network`: usb0 got 172.16.42.1/30, then the
+  unit failed on its busybox DHCP. public_root adds Orchard's static dropbear/busybox only with Orchard's tools bundle.
+  Audio and Wi-Fi are not set up (muted; no network).

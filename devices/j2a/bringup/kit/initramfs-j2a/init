@@ -1,0 +1,58 @@
+#!/bin/busybox sh
+# J2A /init: the initramfs linked into the zImage (rdinit=/init).
+#
+# Without j2a.root= on the kernel command line this is the J1 kit's busybox init, unchanged: rcS, the touch and
+# charging services of /etc/inittab, a root shell on the USB serial console (ttyGS0).
+#
+# With j2a.root=DEV (the omarchy kernel appends j2a.root=/dev/applesftl0p3):
+#   1. rcS and the charging limit, as the kit does (touch is the root's j2a-touch.service);
+#   2. wait for DEV: the read-only SFTL disk's LwVM partition, about 12 s after boot while the SFTL replays;
+#   3. mount it read-only (ext4, noload: a read-only device cannot replay a journal), a tmpfs of 40 % of RAM,
+#      and an overlay of the two, as the P105's flash root does;
+#   4. move /dev, /proc and /sys over and switch_root to the root's systemd.
+# Any failure stays in the initramfs with the kit's shell on ttyGS0: USB serial always comes up.
+
+/bin/busybox sh /etc/init.d/rcS
+
+root=
+for arg in $(/bin/busybox cat /proc/cmdline); do
+	case $arg in j2a.root=*) root=${arg#j2a.root=} ;; esac
+done
+[ -n "$root" ] || exec /bin/busybox init
+
+log() { echo "j2a-init: $*" > /dev/kmsg; }
+fallback() {
+	log "$* -- staying in the initramfs (shell on ttyGS0)"
+	exec /bin/busybox init
+}
+
+log "root $root: charging limit, then waiting for the disk"
+/bin/charge-up
+
+i=0
+while [ ! -b "$root" ]; do
+	i=$((i + 1))
+	[ $i -gt 120 ] && fallback "$root did not appear in 120 s"
+	sleep 1
+done
+log "$root is there after ${i} s"
+
+mkdir -p /j2a/ro /j2a/rw /newroot
+mount -t ext4 -o ro,noload "$root" /j2a/ro || fallback "mounting $root read-only failed"
+if [ ! -x /j2a/ro/usr/lib/systemd/systemd ]; then
+	umount /j2a/ro
+	fallback "$root has no /usr/lib/systemd/systemd"
+fi
+mount -t tmpfs -o size=40%,mode=0755 j2a-overlay /j2a/rw || fallback "tmpfs for the overlay failed"
+mkdir -p /j2a/rw/upper /j2a/rw/work
+mount -t overlay overlay -o lowerdir=/j2a/ro,upperdir=/j2a/rw/upper,workdir=/j2a/rw/work /newroot ||
+	fallback "overlay mount failed"
+
+# The overlay's halves stay reachable from the new root (read-only lower, the RAM upper).
+mkdir -p /newroot/mnt/j2a-ro /newroot/mnt/j2a-rw 2>/dev/null &&
+	mount -o move /j2a/ro /newroot/mnt/j2a-ro && mount -o move /j2a/rw /newroot/mnt/j2a-rw
+for d in dev proc sys; do
+	mount -o move /$d /newroot/$d || fallback "moving /$d failed"
+done
+log "switching to systemd on $root (read-only + tmpfs overlay)"
+exec switch_root /newroot /usr/lib/systemd/systemd

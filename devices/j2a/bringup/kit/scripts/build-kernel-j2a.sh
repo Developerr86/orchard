@@ -9,6 +9,9 @@
 #   scripts/build-kernel-j2a.sh [git-ref]          (default: j2a-bringup)  -> build/j2a-staging.bin
 #   VARIANT=nandsftl scripts/build-kernel-j2a.sh    the read-only NAND stack: /dev/h2fmi-ro, 16 read-only MTDs,
 #     a read-only applesftl0 disk with LwVM partitions, HFS+ (read-only checks) -> build/j2a-nandsftl-staging.bin
+#   VARIANT=sftltrace: nandsftl, with apple-sftl-core.c's -EBADMSG sites logging their line (diagnosis).
+#   VARIANT=omarchy: the NAND stack plus simpledrm and Omarchy's kernel needs, booting the initramfs into the root on
+#     /dev/applesftl0p3 (read-only + tmpfs overlay) -> build/j2a-omarchy-staging.bin
 # Orchard's h2fmi (the writer), UBI and mtdblock stay off in both; the plain build has no MTD at all.
 set -euo pipefail
 ROOT=${0:A:h:h}; cd $ROOT
@@ -22,7 +25,15 @@ case $VARIANT in
   '') ;;
   nandsftl) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_HFSPLUS_FS" ;;
-  *) echo "unknown VARIANT $VARIANT (none or nandsftl)"; exit 1 ;;
+  # The Omarchy root: the read-only NAND stack, a DRM device for wlroots (simpledrm on iBoot's scanout; apple-sgx
+  # is the mini's SGX543MP2 and not this iPad's MP4), what systemd and the desktop expect from Orchard's armv7
+  # config, and j2a.root= appended to the device tree's bootargs for the initramfs (initramfs-j2a/init).
+  # nandsftl, with every -EBADMSG of apple-sftl-core.c logging its line (applied for this build only, then reverted).
+  sftltrace) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
+            EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL" ;;
+  omarchy) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE="j2a.root=/dev/applesftl0p3"\nCONFIG_CMDLINE_EXTEND=y'
+            EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_DRM_SIMPLEDRM CONFIG_DRM_FBDEV_EMULATION CONFIG_MEMCG CONFIG_CMDLINE_EXTEND CONFIG_OVERLAY_FS CONFIG_EXT4_FS" ;;
+  *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace or omarchy)"; exit 1 ;;
 esac
 [[ -d build/initramfs ]] || { echo "no build/initramfs"; exit 1; }
 [[ -f build/j1-boot.bin ]] || { echo "no build/j1-boot.bin"; exit 1; }
@@ -63,7 +74,7 @@ make -C $T -s olddefconfig
 for s in CONFIG_ARCH_APPLE_S5L CONFIG_SERIAL_EARLYCON CONFIG_USB_CDC_COMPOSITE CONFIG_TOUCHSCREEN_APPLE_Z2 CONFIG_BRCMFMAC_USB CONFIG_ARM_APPENDED_DTB CONFIG_PHY_APPLE_S5L_USB CONFIG_USB_DWC2_PERIPHERAL $EXTRA_SYMS; do
   grep -q "^$s=y" $T/.config || { echo "config: $s is not =y"; exit 1; }
 done
-if [ "$NAME" = j2a-nandsftl ]; then
+if [ "$NAME" = j2a-nandsftl ] || [ "$NAME" = j2a-omarchy ] || [ "$NAME" = j2a-sftltrace ]; then
   # MTD on for the read-only lanes only: no Orchard NAND writer, no UBI, no block layer on top.
   for s in CONFIG_MTD_APPLE_H2FMI CONFIG_MTD_UBI CONFIG_MTD_BLOCK CONFIG_MTD_BLOCK_RO CONFIG_MTD_APPLE_SFTL_KUNIT_TEST; do
     grep -q "^$s=[ym]" $T/.config && { echo "config: $s must stay off"; exit 1; }
@@ -72,10 +83,23 @@ else
   grep -q '^CONFIG_MTD=y' $T/.config && { echo 'config: CONFIG_MTD must stay off'; exit 1; }
 fi
 # Report kit-fragment symbols that this tree does not know (they would be silently dropped).
+if [ "$NAME" = j2a-omarchy ]; then
+  grep -q '^CONFIG_FB_SIMPLE=y' $T/.config && { echo 'config: FB_SIMPLE must be off so simpledrm takes the framebuffer'; exit 1; }
+  grep -q '^CONFIG_DRM_SIMPLEDRM=y' $T/.config || { echo 'config: DRM_SIMPLEDRM is not =y'; exit 1; }
+  grep -q '^CONFIG_CMDLINE="j2a.root=/dev/applesftl0p3"' $T/.config || { echo 'config: CMDLINE is not j2a.root='; exit 1; }
+fi
 grep -oE '^CONFIG_[A-Z0-9_]+=' /work/build/$NAME.config | tr -d = | sort -u | while read s; do
   grep -qE "^($s=|# $s is not set)" $T/.config || echo "note: $s not in tree's Kconfig result"
 done
 cp $T/.config /work/build/$NAME.kernel.config
+F=$T/drivers/mtd/apple-sftl-core.c
+if [ "$NAME" = j2a-sftltrace ]; then
+  cp $F /tmp/sftl-core.orig
+  trap 'cp /tmp/sftl-core.orig $F' EXIT     # the tree stays the committed one
+  sed -i -E 's/return -EBADMSG;/return SFTL_BAD();/; s/(ret|status) = -EBADMSG;/\1 = SFTL_BAD();/' $F
+  sed -i '1a #define SFTL_BAD() ({ pr_warn("apple-sftl: EBADMSG at core.c:%d (%s)\\n", __LINE__, __func__); -EBADMSG; })' $F
+  grep -c 'SFTL_BAD()' $F
+fi
 make -C $T -j"$(nproc)" zImage apple/s5l8945x-j2a.dtb
 cp $T/arch/arm/boot/zImage /work/build/zImage
 cp $T/arch/arm/boot/dts/apple/s5l8945x-j2a.dtb /work/build/s5l8945x-j2a.dtb

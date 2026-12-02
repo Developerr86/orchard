@@ -7,6 +7,7 @@ connects through the gadget's interface only (IP_BOUND_IF), never another networ
   tools/nandstream.py PORT OUT.bin pages L S FIRST N  N consecutive pages of lane L (S=1: SLC view)
   tools/nandstream.py PORT OUT.bin rows FILE          one "L S PAGE" per line
   tools/nandstream.py PORT OUT.bin tails              pages 254-255 of every lane of every superblock
+  tools/nandstream.py PORT OUT.bin blocks B[,B...]     whole superblocks (8 lanes x 256 pages each)
 
 Each record is 8228 bytes: [status, ret, lane, slc] + 8224 raw (2 x (1024 data, 16 OOB, 3072 data))."""
 import os, re, select, socket, subprocess, sys, termios, time, uuid
@@ -60,6 +61,18 @@ def producer(mode, args):
     if mode == "pages":
         lane, slc, first, n = map(int, args)
         return f"echo 'stream {lane} {slc} {first} {n}' > /dev/h2fmi-ro; cat /dev/h2fmi-ro", n
+    if mode == "blocks":
+        # whole superblocks: lanes 0-7, pages 0-255 of each block named (comma-separated), lane-major
+        blocks = [int(b) for b in args[0].split(",")]
+        return ("for b in " + " ".join(map(str, blocks)) + "; do\n  l=0\n  while [ $l -le 7 ]; do\n"
+                "    echo \"stream $l 0 $((b*256)) 256\" > /dev/h2fmi-ro; cat /dev/h2fmi-ro; l=$((l+1))\n"
+                "  done\ndone"), len(blocks) * 8 * 256
+    if mode == "slcblocks":
+        # SLC view: lanes 0-7, pages 0-127 of each block named, lane-major (the VFL area)
+        blocks = [int(b) for b in args[0].split(",")]
+        return ("for b in " + " ".join(map(str, blocks)) + "; do\n  l=0\n  while [ $l -le 7 ]; do\n"
+                "    echo \"stream $l 1 $((b*128)) 128\" > /dev/h2fmi-ro; cat /dev/h2fmi-ro; l=$((l+1))\n"
+                "  done\ndone"), len(blocks) * 8 * 128
     if mode == "tails":
         # the last two pages (254, 255) of every lane of every superblock 1..2031: summaries/footers
         return ("b=1\nwhile [ $b -le 2031 ]; do\n  l=0\n  while [ $l -le 7 ]; do\n"

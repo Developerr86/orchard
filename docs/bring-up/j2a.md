@@ -26,7 +26,7 @@ References: the [J1 entry](../../devices/j1/README.md) and Stephen Cox's
 | Charging | the kit's `charge-up` raises PMU 0x3e from 0x02 (~100 mA) to 0x4a (~1000 mA) |
 | NAND | new read-only driver (8 KiB pages, CE0+CE1); 16 read-only MTDs; Orchard's SFTL ported to 8 KiB pages |
 | Storage | iOS's disk as read-only `applesftl0`; LwVM p1/p2; iOS's System HFSX mounts read-only and reads 9.3.6 / 13G37 |
-| Install | 8 GiB LwVM partition made from iOS (contiguous, chunks 691-946); armv7h Omarchy A root building |
+| Install | **Omarchy A runs from the iPad's flash**: 8 GiB LwVM partition 3 written from iOS, mounted read-only through the SFTL with a tmpfs overlay; desktop upright and touch working, very slow (software rendering) |
 
 ## 1. Why J2A was "known" only, and what differs from J1 and P105
 
@@ -236,8 +236,51 @@ partition, and Linux mounts it read-only through the SFTL with a tmpfs overlay.
     translates `image exists`, `import --arch/--variant`, `build --arch` and `--userns`.
   - The ext4 image is composed afterwards and written from iOS with `dd ibs=65536 obs=1048576 of=/dev/rdisk0s1s3`.
 
+## 9. Omarchy A from flash (2026-12-02)
+
+**Root.** omarchy-a's armv7h base and `release/public_root.build`, built by hand on macOS rather than with `orchard build`,
+because the tool cannot build this board yet. The Arch Linux ARM builder runs `linux/arm/v7` under Docker Desktop's
+QEMU through `bringup/kit/podman-shim/podman`. The result is 2.47 GB, 85,214 entries.
+
+**Image.** `bringup/kit/omarchy-build/make-root-image.sh` uses Orchard's `boot/root-image` mke2fs settings, sized to the
+partition:
+- 2,097,152 blocks (8 GiB), with 2.72 GiB used in 7 ranges; e2fsck clean.
+- Local additions: the BCM4330 firmware, `j2a-touch.service` (the J1 kit's z2-boot-j1, Restart=always) and root
+  autologin on ttyGS0.
+- `write-root.sh` streams the 7 used ranges to iOS's `dd ibs=65536 obs=1048576 seek=… of=/dev/rdisk0s1s3` at 7.2 MB/s,
+  then reads each range back on the iPad and compares SHA-256.
+
+**Startup.** `bringup/kit/initramfs-j2a/init`:
+- Without `j2a.root=` it is the kit's busybox init.
+- With it: rcS and the charging limit, wait for the device, mount ext4 `ro,noload` with tmpfs (40 %) and an overlay,
+  move /dev /proc /sys, then switch_root to systemd. Any failure falls back to the kit's shell on ttyGS0.
+- The `omarchy` kernel variant appends `j2a.root=/dev/applesftl0p3` with `CONFIG_CMDLINE_EXTEND`.
+- It adds DRM with **simpledrm** on iBoot's scanout (apple-sgx is the mini's SGX543MP2, not this MP4), plus MEMCG, BPF,
+  the namespaces, FUSE and ZRAM.
+
+**The SFTL after iOS kept running.** The first Omarchy boot failed in the SFTL probe (-EBADMSG): iOS had saved new
+checkpoints and moved data. A tracing kernel named the check, `sftl_check_context_remnant`.
+- Block 1747, a context site in the new block table, already held GC-moved user data (kind 1, flag 1) written after the
+  checkpoint, with its original user epoch (0x15ec at sequence 0x18bc7362).
+- [f3f5ab07](https://github.com/Developerr86/linux/commit/f3f5ab072) accepts that epoch on the 32 GB layout, as Orchard already does for relocations.
+- Fresh dumps (`tools/storeidx3.py`) then mount in the harness. **LwVM partition 3 is physical chunks 691-946, so its
+  block k is SFTL page 691·8192 + k**, and its blocks equal the image.
+
+**On the device** (the second boot):
+- The SFTL loads in 15 s and reports `applesftl0: LwVM: p1 p2 p3`.
+- /init mounts p3, systemd starts, and the serial console reads `Omarchy 6.12.0 (ttyGS0)` with root logged in.
+- greetd, labwc, the Omarchy shell (quickshell), its keyboard and the touch service run, in 234 MB of RAM.
+- The home screen appears about two minutes after the boot log.
+- wlroots drives the output landscape (2048×1536). The touchscreen is portrait, so `wlr-randr --transform 270` makes the
+  desktop upright (home button at the bottom), and taps land where touched: the app drawer opens.
+- It is very slow: software rendering of 1536×2048 on two 1 GHz Cortex-A9s.
+- `orchard-ssh` and `orchard-usb-network` fail: the static dropbear and busybox come only with Orchard's tools bundle.
+
 ## Open
 
+- Persist the 270° output transform for this panel; add dropbear and busybox (SSH, USB network) to the image.
+- Speed: software rendering at 1536×2048. Candidates: a lower render load (scale, fewer animations), or GPU support
+  for the SGX543MP4.
 - Wi-Fi association, Bluetooth, audio, buttons and battery are untested on J2A (J1 has them from Cascadia).
 - Orchard's own clang kernel build has not booted on J2A (the loader's hooks are GCC 11.4's).
 - The NAND driver should move into `mtd-apple-h2fmi` (page size and CE per lane), and the SFTL port upstream.
