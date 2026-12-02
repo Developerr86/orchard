@@ -513,3 +513,22 @@ Root rewritten from iOS (image 65799a8e…, all 7 ranges verified), kernel 11fc5
    - the picker waits on its child's pid instead of spawning ping processes, and uses the software backend;
    - the brightness panel stops polling;
    - dropbear for SSH.
+
+## 2026-12-02 20:00: next boot built (not yet written or booted)
+- **Kernel** `kit/build/j2a-omarchy-staging.bin` (089347db…). The previous one is kept as
+  `kit/build/j2a-omarchy-staging.tiled-good.bin` (11fc546e…). Linux fork:
+  - `d576e3110` `Input: apple-z2: Lift contacts that a lost frame would have released`:
+    - a good header longer than asked (the frame grew between the length and the read) re-asks for the length;
+    - after a failed read, if no good frame comes within 200 ms, every contact is lifted;
+    - INPUT_MT_DROP_UNUSED, since every frame lists every touch.
+  - `a511fc6b3` `drm/tiny: simpledrm: Optionally present a turned scanout at half size`: `simpledrm.zoom=2` presents
+    768x1024, and the copy writes each pixel as a 2x2 block. The omarchy CONFIG_CMDLINE is now
+    `j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2`. omarchy-panel-scale maps 768x1024 to scale 1.
+- **Image** sha256 **4a97fa1d…**, 711,979 blocks in the same 7 range starts (`.prev` map and hash kept):
+  - Style.qml `reduceMotion: true`;
+  - omarchy-picker-process waits for `$XDG_RUNTIME_DIR/quickshell/by-pid/$child/ipc.sock`, then pings at most every
+    0.5 s (was a Qt ping every 0.1 s). It keeps llvmpipe: picker.qml says its MultiEffect masks need OpenGL;
+  - omarchy-auto-brightness (`/bin/sh`) answers `status`/`available` itself when no `iio:device*` exists (was 3.5 s of
+    Python CPU per call);
+  - no dropbear yet: it needs Orchard's pinned source (dropbear-2026.94.tar.bz2), which is a download.
+- Next: `write-root.sh write` from iOS, then boot. Both only on the user's go.

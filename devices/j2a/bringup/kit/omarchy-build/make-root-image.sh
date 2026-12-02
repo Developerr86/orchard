@@ -83,6 +83,63 @@ for d in ("etc", "var"):
     os.utime(f, ns=(ns, ns))
 print("stamped /etc/.updated and /var/.updated with /usr's mtime", ns)
 PY
+# The shell on two 1 GHz Cortex-A9s with no GPU (measured on the device, 2026-12-02):
+#  - Commons/Style.qml turns animations off for CPU-rendered machines only through `hyprctl -j getoption
+#    animations:enabled`; under labwc hyprctl is missing and every animation was rasterised in software.
+#    Default reduceMotion to true (tested live: the control and notification centres became usable).
+#  - omarchy-picker-process confirmed a new picker with `qs ipc … ping` every 0.1 s, each a new Qt process at
+#    about 45 % CPU for a second or more, which starved the picker it waited for. Wait for the instance's IPC
+#    socket first (a file test), then ping at most every 0.5 s. The picker keeps llvmpipe: its masks need OpenGL.
+#  - omarchy-auto-brightness status/available is a Python program (3.5 s of CPU a call) that three shell views run.
+#    With no IIO device at all there is no light sensor to find: answer as it does, without starting Python.
+python3 - "$S" <<'PY'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def patch(rel, a, b):
+    p = root / rel
+    s = p.read_text()
+    assert s.count(a) == 1, (rel, s.count(a), a[:60])
+    p.write_text(s.replace(a, b))
+    print("patched", rel)
+patch("usr/share/omarchy/shell/Commons/Style.qml",
+      "  property bool reduceMotion: false\n",
+      "  // J2A: no GPU and no Hyprland to ask (animationsProc), so off from the start.\n"
+      "  property bool reduceMotion: true\n")
+patch("usr/share/omarchy/bin/omarchy-picker-process",
+      """for ((i=0; i<60; i++)); do
+  if picker_alive; then ready=true; break; fi
+  if ! kill -0 "$child" 2>/dev/null; then break; fi
+  sleep 0.1
+done""",
+      """# J2A: each picker_alive is a whole Qt process; wait for the instance's socket, then ping every 0.5 s.
+ipc_sock=$runtime/quickshell/by-pid/$child/ipc.sock
+for ((i=0; i<240; i++)); do
+  if ! kill -0 "$child" 2>/dev/null; then break; fi
+  if [[ -S $ipc_sock ]] && picker_alive; then ready=true; break; fi
+  sleep 0.5
+done""")
+p = root / "usr/bin/omarchy-auto-brightness"
+while p.is_symlink():          # absolute links point into the stage, not the container
+    t = Path(os.readlink(p))
+    p = root / t.relative_to("/") if t.is_absolute() else p.parent / t
+print("omarchy-auto-brightness is", p.relative_to(root))
+s = p.read_text()
+assert s.startswith("#!/bin/sh\n") and s.rstrip().endswith('exec /usr/libexec/arch-ipad-auto-brightness "$@"'), s[:200]
+s = s.rstrip()[:-len('exec /usr/libexec/arch-ipad-auto-brightness "$@"')] + '''# J2A: no IIO device, so no light sensor: answer status and available as the daemon would, without Python.
+j2a_iio=
+for j2a_dev in /sys/bus/iio/devices/iio:device*; do [ -e "$j2a_dev" ] && j2a_iio=1; done
+if [ -z "$j2a_iio" ]; then
+  case "${1:-}" in
+    available) exit 1 ;;
+    status) echo 'auto-brightness: off | daemon: not running'; exit 1 ;;
+  esac
+fi
+exec /usr/libexec/arch-ipad-auto-brightness "$@"
+'''
+p.write_text(s)
+print("patched usr/bin/omarchy-auto-brightness")
+PY
 install -d -m 0755 $S/etc/orchard
 cat > $S/etc/orchard/j2a-image.json <<'EOF'
 {"board": "j2a", "kind": "experimental bring-up root, hand-built (not orchard build)",

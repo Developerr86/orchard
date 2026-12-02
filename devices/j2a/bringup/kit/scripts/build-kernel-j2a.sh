@@ -31,7 +31,7 @@ case $VARIANT in
   # nandsftl, with every -EBADMSG of apple-sftl-core.c logging its line (applied for this build only, then reverted).
   sftltrace) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL" ;;
-  omarchy) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0"\nCONFIG_CMDLINE_EXTEND=y'
+  omarchy) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"\nCONFIG_CMDLINE_EXTEND=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_DRM_SIMPLEDRM CONFIG_DRM_FBDEV_EMULATION CONFIG_MEMCG CONFIG_CMDLINE_EXTEND CONFIG_OVERLAY_FS CONFIG_EXT4_FS" ;;
   *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace or omarchy)"; exit 1 ;;
 esac
@@ -86,8 +86,8 @@ fi
 if [ "$NAME" = j2a-omarchy ]; then
   grep -q '^CONFIG_FB_SIMPLE=y' $T/.config && { echo 'config: FB_SIMPLE must be off so simpledrm takes the framebuffer'; exit 1; }
   grep -q '^CONFIG_DRM_SIMPLEDRM=y' $T/.config || { echo 'config: DRM_SIMPLEDRM is not =y'; exit 1; }
-  # simpledrm turns the scanout itself (the DT's rotation = <270>), so fbcon must not turn it again
-  grep -q '^CONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0"' $T/.config || { echo 'config: CMDLINE'; exit 1; }
+  # simpledrm turns the scanout itself (the DT's rotation), so fbcon must not turn it again; zoom=2 presents 768x1024
+  grep -q '^CONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"' $T/.config || { echo 'config: CMDLINE'; exit 1; }
 fi
 grep -oE '^CONFIG_[A-Z0-9_]+=' /work/build/$NAME.config | tr -d = | sort -u | while read s; do
   grep -qE "^($s=|# $s is not set)" $T/.config || echo "note: $s not in tree's Kconfig result"
