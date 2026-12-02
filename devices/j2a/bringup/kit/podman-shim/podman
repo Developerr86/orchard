@@ -1,0 +1,37 @@
+#!/bin/bash
+# `podman` for omarchy-a / orchard build scripts, on Docker Desktop (whose VM runs linux/arm/v7 under QEMU).
+# Translates the few Podman-only forms they use; everything else goes to docker unchanged.
+#   podman [--connection X] image exists IMG   -> docker image inspect IMG
+#   podman import --arch A --variant V ...    -> docker import --platform linux/A/V ...
+#   podman build --arch A ...                 -> docker build --platform linux/A[/v7] ...
+#   podman run --userns ...                   -> dropped (Docker Desktop bind mounts keep host ownership)
+set -euo pipefail
+args=()
+while [[ $# -gt 0 && "$1" == --connection* ]]; do
+  [[ "$1" == --connection ]] && shift; shift
+done
+if [[ "${1:-}" == image && "${2:-}" == exists ]]; then
+  exec docker image inspect "$3" >/dev/null 2>&1
+fi
+sub="${1:-}"; [[ $# -gt 0 ]] && shift
+arch=""; variant=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --arch) arch="$2"; shift 2;;
+    --arch=*) arch="${1#--arch=}"; shift;;
+    --variant) variant="$2"; shift 2;;
+    --variant=*) variant="${1#--variant=}"; shift;;
+    --userns) shift 2;;
+    --userns=*) shift;;
+    *) args+=("$1"); shift;;
+  esac
+done
+plat=()
+if [[ -n "$arch" ]]; then
+  case "$arch" in
+    arm) plat=(--platform "linux/arm/${variant:-v7}");;
+    arm64|aarch64) plat=(--platform linux/arm64);;
+    *) plat=(--platform "linux/$arch");;
+  esac
+fi
+exec docker "$sub" "${plat[@]+"${plat[@]}"}" "${args[@]+"${args[@]}"}"

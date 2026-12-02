@@ -1,0 +1,338 @@
+# Omarchy A on iPad 3 (iPad3,3 / J2A): bring-up lab notes
+
+Goal: bring up OrchardLinux's Omarchy A on the user's iPad3,3 (A5X, GSM, iOS 9.3.6 13G37,
+semi-tethered jailbreak). The reference is the iPad mini 1 (P105) route, written up in Orchard's
+`docs/bring-up/p105-16gb.md`, and Cascadia's iPad3,1 (J1) RAM boot.
+
+## 2026-12-02: keys and device-tree diff
+
+**Keys.** Source: `tihmstar/fwkeydb` (`keys/firmware/<ProductType>/0x8945/<build>`), saved in
+`keys/`. These cover iBSS, iBEC, DeviceTree, kernelcache, LLB, iBoot and the root/ramdisk DMGs for
+iPad3,3 13G37 and iPad3,1 13G36. Every key decrypts correctly: the iBSS and iBEC begin with ARM
+vectors and the DeviceTree parses. The SHA-1 "digests" in fwkeydb are not plain file hashes, so
+don't use them as a check. The Apple Wiki returns 403 to scripted clients.
+
+**IPSW members.** Extracted with `tools/rzip.py` (HTTP range requests, no full download). The
+SHA-256 of all eight files matches what Orchard pins in `devices/{j1,j2a}/boot.json`. Both iBSS
+and both iBEC are **iBoot-2817.60.2**, so the J1 iBEC patch offsets in Cascadia's boot kit should
+apply to J2A after a check.
+
+**Device tree.** `tools/img3adt.py adt` dumps each tree to `ipsw/*/adt.txt`. `ipsw/adt-diff.txt`
+compares them with phandles resolved. Result: J2A is J1 plus the cellular parts:
+- Extra nodes: `/baseband` (`baseband,n90`), `/arm-io/uart1` (0x2600000, IRQ 22) and
+  `/arm-io/usb0-complex/usb0-ehci/hsic-baseband` (port 2).
+- Other changes are identity and product values only: compatible `J2aAP`, model, target-type,
+  USB product-id 0x12a6, publish-criteria, tethering and GPS flags.
+- No other node differs: PMGR, GPIO, I2C/PMU, SPI1/touch, CLCD/eDP, flash-controller0 and USB1 (Wi-Fi) are all the same.
+
+Pins the baseband uses. Linux GPIO number = (ADT hi byte × 8) + low byte, checked against the
+J1 DTS (touch reset 0x1407 → 167):
+- GPIO 2 bb_rst, 38 hsic device_ready, 45 radio_on, 46 reset_det, 48 bb_diag_ready,
+  59 bb_gpio, 60 hsic_ready, 82/84 uart1 tx/rts, 98 hsic host_ready.
+- PMU GPIO 4 bb_on and 10 bb_usb_mux; PMU LDO 0x20e bb_ldo.
+
+None of these collide with the pins the J1 DTS uses: GPIO 41, 57, 66, 70, 75, 79, 166, 167 and
+PMU 2, 13. A `s5l8945x-j2a.dts` can therefore be the J1 DTS with a new compatible/model and the
+baseband left off.
+
+**NAND.** `flash-controller0` uses the same six register windows and IRQs 33/34 as the P105. Its
+`disk` child is all zero placeholders (#ce, blocks-cau, page bytes, ppn-features…), because iBoot
+fills them in at boot. The real values for the 32 GB layout must come from the running iOS
+IODeviceTree, which needs an IOKit probe because there is no `ioreg` on the device.
+
+**Disk layout.** `device/lwvm-lba0.bin` is LwVM LBA 0, read from /dev/rdisk0. Chunks are 32 MiB.
+System is chunks 1–77 and Data is chunks 78–946, both contiguous, with no free chunks.
+
+## Next
+1. Build a J2A DTB from the J1 DTS and RAM-boot it with Cascadia's J1 boot kit method (kloader +
+   patched iBSS, patched iBEC, loader). Check that the iBEC patch offsets match the 13G37 iBEC.
+2. ~~IOKit probe of the live NAND properties.~~ Done (below). Still open: read the VFL headers raw
+   from a RAM-booted Linux to fill in the rest of the SFTL geometry.
+
+## 2026-12-02: live NAND probe (iOS 9.3.6, read-only)
+
+`probe/nandprobe.c` reads only the IORegistry: no user client, no flash I/O. Build it with
+`probe/build.sh`, copy it to the iPad over SSH with `cat`, run it, and delete it. The output is in
+`probe/out/nandprobe-ipad3.txt`.
+
+Stack: AppleIOPFMI → IOFlashStorageDevice → partition @4 "Filesystem" → **AppleSwissPPNFTL**
+(ppn-ftl-ver 2) → IOFlashBlockDevice → disk0 (32,000,000,000 B) → LwVM. This is the same FTL as on
+the P105.
+
+| | iPad3,3 (this unit) | P105 16 GB | P105 64 GB |
+|---|---|---|---|
+| Packages / CE bitmap | 4 Hynix PPN 1.6 (`ppn-spec-version 0x10006`, fw `020076P`), `ce-bitmap 0x303`: CE0+CE1 on each bus | 2, `0x101`: CE0 only | 2 |
+| CAUs | 2 per package (`caus-ce 2`), **4 per bus, 8 lanes** | 2 per bus, 4 lanes | 8 per bus, 16 lanes |
+| Blocks per CAU | 2048 | 1064 | 2088 |
+| Pages per block | 256 MLC, 128 SLC | 256 | 128 |
+| Page | **8192 data + 32 spare (8224 raw)**, 4 KiB logical → 2 logical pages per physical page | 16384 (+64), 4 per page | 16384 |
+| Exported logical pages | 32e9 / 4096 = **7,812,500** | 3,906,250 | 15,625,000 |
+
+Other values: #databus 2, block-bits 11, page-bits 8, cau-bits 3, meta-per-logical-page 16,
+bbt-format 10, max transaction 512 pages. Timings per package: tRC/tWC 20, tREA 12, tWP/tRP 8, tWH/tREH 5.
+
+What this means for OrchardLinux/linux `armv7`:
+- `mtd-apple-h2fmi`: `H2FMI_PAGE_RAW/DATA` are fixed at 16 KiB with 4 chunks, and
+  `h2fmi_parse_geometry` rejects any other raw size, so this NAND is refused at probe.
+  `H2FMI_CE` is fixed at 0, because addressing an absent CE wedges the FMC on the P105. Here CE1 is
+  populated on both buses, so CE selection has to become per-package.
+- `apple-sftl-core`: `sftl_translate` hard-codes 4 logical pages per physical page
+  (`address & 3`, `/ 4`) and lane = cau·2 + bus. It needs a new geometry entry: buses 2, caus 4,
+  lanes 8, blocks 2048, pages 256, disk_pages 7812500. Subblocks, VFL bank location, bootstrap
+  blocks, hidden-tail size and map batch can only come from raw NAND reads (the VFL headers) on a
+  RAM-booted Linux.
+
+## 2026-12-02: J2A boot chain and device tree (prepared on the Mac, iPad untouched)
+
+**Boot chain:** `tools/build-bootchain.sh <j1|j2a>`, a macOS port of cascadia-j1-boot's
+`build-bootchain.sh` (stephencox @d13af18). It uses iBoot32Patcher @77ab155 built with clang, the kit's
+`ibss-sites.py` and `patch-ibec-rawgo.py`, and Cascadia's `img3pack.py`. The raw-go patch bytes
+are hard-coded (`4ff00040 0690 1be0`) because there is no arm-none-eabi toolchain; capstone still
+verifies them.
+- **Pipeline check:** a J1 build matches all six hashes in the kit's SHA256SUMS (decrypted, patched,
+  rawgo, and the plain IMG3).
+- **J2A** (`boot/j2a/`, hashes in `boot/j2a/SHA256SUMS`):
+  - `iBSS.j2a.patched`: what kloader starts. It is verify_shsh-patched at 0x66fe, and the USB wait
+    for iBEC at 0x9fe00000 is kept.
+  - `iBEC.j2a.rawgo.plain.dfu`: the plaintext IMG3 that iBSS takes over USB. It is
+    verify_shsh-patched at 0x1a08c. `go` enters a raw ARM image at 0x80000000 (file 0x119e), and
+    the jump helper's teardown at 0x1d8b0 is NOPed.
+- **J2A vs J1:** the code at every patch site is byte-identical. The iBSS deltas are identical.
+  The iBEC deltas are identical apart from the boot-args string, which sits 1 byte later in J2A
+  (0x3fca8 vs 0x3fca7); it gets the same text.
+
+**Device tree:** `dts/s5l8945x-j2a.dts` is OrchardLinux/linux armv7 @3069923's `s5l8945x-j1.dts`
+with a new compatible (`apple,j2aap`), model and header. The modem stays unclaimed.
+- No kernel code matches `apple,j1ap`: the machine matches `apple,s5l8940x/8942x`, and `j1fb` is an
+  earlycon chosen by name.
+- Built with dtc (alpine:3.20 in Docker): `dts/s5l8945x-j2a.dtb`.
+
+**Still needed for the first RAM boot** (copy the J1 kit exactly; only the DTB and board files change):
+1. Loader `loader/j1_boot.S`: the arm-none-eabi toolchain from the kit's Docker image.
+2. Kernel: GCC 11.4 (Ubuntu 22.04 container) with the kit's `config/j1ap.config`. The kit's
+   decompressor hooks only hold for that compiler, and `build-staging.sh` checks the hook words.
+   The J2A DTB is appended.
+3. Initramfs: the kit's userland plus files from this iPad's iOS: `*.mtprops`, the Wi-Fi
+   `.trx`/`.txt` (J2A names to be checked) and the touch calibration.
+4. Boot from the Mac: kloader (the kit pins Legacy-iOS-Kit's armv7 build by hash), then
+   irecovery: iBSS in kDFU → iBEC → `setenv loadaddr 0x80000000` → staging → `go`. The iPad must be
+   on the charger, and it needs a re-jailbreak afterwards.
+
+## 2026-12-02: first RAM boot built (ran 11:04, see below)
+
+Working tree: `kit/`, a copy of cascadia-j1-boot @d13af18 (GPL-2.0) with J2A scripts added.
+- **Toolchain:** `docker build -t j1-kit-build kit/docker` (Ubuntu 22.04, arm-linux-gnueabihf-gcc 11.4.0).
+- **Loader:** `kit/build/j1-boot.bin` matches the kit's SHA256SUMS. It is board-agnostic; FB_BASE
+  0xbdb00000 is the same as in the J2A DTS.
+- **Board files** (`ios-files/`, read from this iPad):
+  - J2a.mtprops, mike.trx and mike.txt are byte-identical to the kit's J1 files.
+  - mtcal.bin (1024 bytes) is the IODeviceTree multi-touch-calibration, equal to
+    AppleMultitouchZ2SPI's "Calibration Data". It was read with `probe/rawprop.c`, not Cascadia's
+    prebuilt mtcal.
+  - wlan-mac.bin is the wlan node's local-mac-address.
+- **Initramfs:** `kit/scripts/build-initramfs-j2a.sh` follows the kit's steps. The hostname is j2a.
+- **Kernel:** `kit/scripts/build-kernel-j2a.sh` builds OrchardLinux/linux armv7 @30699238 in the
+  Docker volume `orchard-linux-armv7` (macOS is case-insensitive). It uses multi_v7_defconfig with
+  the kit's j1ap.config merged on top; every fragment symbol exists in the tree.
+  `# CONFIG_MTD is not set`, so this kernel cannot touch the NAND. It embeds the initramfs and
+  appends the J2A DTB. The kit's `build-staging.sh` passes: all 19 decompressor hook words match,
+  the DTB is the appended tail, and the bootargs carry rdinit=/init. Hashes are in
+  `kit/build/j2a-SHA256SUMS`.
+  - `j2a-staging.bin`: both cores, Orchard's DTS bootargs.
+  - `j2a-staging-1cpu.bin`: the same kernel with `maxcpus=1` added (dts/s5l8945x-j2a-1cpu.dts), as
+    the kit ran the J1.
+- **Boot:** `kit/scripts/boot-j2a.sh`, a macOS port of the kit's boot.sh. It runs kloader over
+  `ssh ipad3` (kloader is pinned by hash), and irecovery only acts on CPID 0x8945 / BDID 0x04. It
+  checks every hash before sending, and detects the Linux gadget 0525:a4aa with ioreg. The shell is
+  `screen /dev/cu.usbmodem* 115200`.
+
+## 2026-12-02 11:04: first RAM boot: Linux runs on the iPad3,3
+`scripts/boot-j2a.sh` with the 2-CPU `build/j2a-staging.bin`. Wi-Fi mDNS was down, so ssh went over USB:
+`iproxy 2222 22` and `IPAD3_SSH_OPTS="-o HostName=127.0.0.1 -o Port=2222 -o HostKeyAlias=<your-ipad-hostname>.local"`.
+Timeline: kloader 11:03:32, button tap, DFU, iBEC 11:03:50, staging + `go` 11:03:58, gadget 0525:a4aa at 11:04:01.
+Shell: `tools/ser.py /dev/cu.usbmodem1203 'cmd' ...` (non-interactive) or `screen /dev/cu.usbmodem1203 115200`.
+
+| Area | Result |
+|---|---|
+| Kernel | `Linux j2a 6.12.0 #1 SMP` (Orchard armv7 @30699238), model "Apple iPad (iPad3,3)" |
+| CPU | both Cortex-A9 cores online (`0-1`), 1.0 GHz by the watchdog calibration; no maxcpus=1 needed |
+| RAM | MemTotal 974448 kB |
+| Timer/IRQ | AIC1 timer PASS, IPIs live, LATE-SMOKE PASS |
+| Display | simplefb fb0 2048x1536x32, fbcon rotated; WLED backlight 1669/2047 |
+| Touch | `S5L8940X Capacitive TouchScreen` input0; Z2 firmware (J1.mtprops = J2a.mtprops) uploaded over SPI, IRQ firing |
+| Wi-Fi | BCM4330 over USB (0a5c:bd19, "P=J2 p=3.1"), firmware 5.102.30.56 loaded, wlan0 MAC 4c:b1:99:xx:xx:xx (the unit's own, from its ADT) |
+| USB gadget | dwc2 g_cdc: ACM shell + ECM usb0 |
+| Charging | `/var/log/charge.log`: PMU 0x3e 02 -> 4a (1000 mA input limit) |
+| Storage | MTD off: no /proc/mtd, only ram/loop block devices; NAND untouched |
+| dmesg | only regulatory.db missing (harmless) |
+
+Fixes made during the run: `boot-j2a.sh` printed an empty port (glob without `(N)`); now waits for `/dev/cu.usbmodem*`.
+Return to iOS: hold power + home, then re-jailbreak.
+
+### Touch check and fix (2026-12-02 11:06–11:13)
+Recorded /dev/input/event0 while the user touched top-left, bottom-right, middle, then dragged left to right.
+Results: (28,3947) (3958,0) (2051,2136), and x 81->4022 at y~2045 (72 samples). X runs left to right, but Y is
+inverted (0 at the bottom). `apple-z2.c` honours `touchscreen-inverted-y`. P105's DTS sets it; Orchard's J1 DTS does not
+(J1 probably has the same bug). Added it to both J2A DTS files; new DTBs: j2a 3c00fa3c…, 1cpu 51ad08c4….
+Rebuilt `kit/build/j2a-staging.bin` = 7131582b… (zImage 1e2fee3c…: same tree and config, rebuilt with a new build stamp).
+The image that booted is kept as `kit/build/j2a-staging.boot1-good.bin` (a1507178…), with sums in `kit/build/j2a-SHA256SUMS.boot1`.
+`j2a-staging-1cpu.bin` is stale (old DTB) and no longer needed, since 2 CPUs boot.
+
+## 2026-12-02 11:22: read-only NAND probe kernel built (not yet run)
+`VARIANT=nandprobe kit/scripts/build-kernel-j2a.sh` -> `kit/build/j2a-nandprobe-staging.bin` (bebb2593…, sums in
+`kit/build/j2a-nandprobe-SHA256SUMS`). Boot it with `STAGING=build/j2a-nandprobe-staging.bin scripts/boot-j2a.sh`.
+- Driver `kit/src/apple-h2fmi-ro.c` (copied into the tree as drivers/misc, CONFIG_APPLE_H2FMI_RO, default n). It is cut
+  down from Orchard's mtd-apple-h2fmi.c to read sequences, takes any CE in the ADT's ce-bitmap (0x303) and any page length,
+  and is a misc device `/dev/h2fmi-ro`. Probe touches no registers. Commands: gates, gates-on, regs, params B C,
+  feature B C F LEN, read B C ROW LEN, sdr-bringup (refused while iBoot's DDR is live).
+- It cannot program or erase: the compiled `ro_ops` table (20 bytes of .rodata) is 9297 777d 7700 7a00 0a37 eee7 9000 ff00
+  ef00 e700. EF is accepted only inside the power-state setter (feature 0x180 = 2, volatile), and there is no data-in path.
+  The build also fails if write-side opcodes appear in the source or if CONFIG_MTD is on.
+- DTS `dts/s5l8945x-j2a-nandprobe.dts` (8dff53a4…): flash-controller0 windows as the ADT (same as P105), plus PMGR PS
+  0x3f1010e0..ec (FMI0, FMI0-BCH, FMI1, FMI1-BCH: ADT device-clocks entries 59-62 carry PS indices 0x38-0x3b; the same
+  rule gives SPI1 0xf101104 and USB1-REG 0xf1010b4, both verified on this board).
+- Host side: `tools/nandro.py PORT OUTDIR 'gates' 'regs' 'params 0 0' ...` saves binary answers.
+- First-session plan: gates -> regs (DDR inherited or not) -> params for (0,0) (0,1) (1,0) (1,1) -> firmware feature 0x9080
+  -> bad-block feature 0x84|cau<<8 -> SLC page 0 of the top blocks (VFL bootstrap candidates, 2046/2047 by analogy with
+  the 16 GB layout's 1062/1063).
+
+## 2026-12-02 11:54–12:00: NAND probe session 1 (read-only), results
+Boot: `STAGING=build/j2a-nandprobe-staging.bin scripts/boot-j2a.sh`, Linux up 11:54:27. Raw data in `nand/session1/`.
+
+| Step | Result |
+|---|---|
+| Clock gates | FMI0, FMI0-BCH, FMI1, FMI1-BCH all on (ps 0x2ff), left on by iBoot |
+| Controller state | **SDR, not DDR**: FMC_ON 1 and IF_CTRL 0x31111 on both buses after iBEC |
+| `sdr-bringup` | Reset, ID, power state async on all 4 packages; ID `50 50 4e 01 00 06` ("PPN" 1.6); then IF_CTRL 0x23210 (P105 timing) works |
+| Parameters | Identical on all 4: 2 CAUs per package, cau_bits 3, 2048 blocks (bits 11), 256 pages (bits 8), 128 SLC pages, raw 8224 |
+| Firmware | `020076P` on all 4 |
+| Bad-block feature (0x84 / 0x184) | Same on all 4: blocks 2040-2045 clear in both CAUs, plus block 7 in CAU 1. The same on every package means reserved, not worn out (the VFL lives in 2040-2041) |
+| Page reads | 0x40 with structured FTL metadata on data blocks; 0x45 at SLC page 0 of 2042-2047 (nonmembers, as Orchard's SFTL notes); 0x49 on erased pages. No timeouts. |
+
+**Addressing.** Row = page | block << 8 | cau << 19; the SLC view sets bit 22. An SDR page read sends the byte count 8224 and the row.
+**Lanes.** The striping counters in block 1 page 0 (0x7078 … 0x7086, step 2) give lane = bus + 2·(2·CE + CAU):
+lane 0 (b0 c0 u0), 1 (b1 c0 u0), 2 (b0 c0 u1), 3 (b1 c0 u1), 4 (b0 c1 u0), 5 (b1 c1 u0), 6 (b0 c1 u1), 7 (b1 c1 u1).
+**VFL.**
+- The bootstrap is SLC page 0 of **block 2041** on all 8 lanes: status 0x40, OOB starts `20ffff00`, and the member table at +0x100 is block 2041 on lanes 0-7.
+- Group 0 (lanes 0-3) has all 128 SLC pages written; group 1 (lanes 4-7) has 36 and the rest erased.
+- Header pages have tag 0xff; content tags 00-07. OOB bytes 4-7 count down per page (ffffffff → ffffff80).
+- Header +0x0e = 0x07f0 (2032, the superblock count); +0x0c went from 2032 to 0x01a6 (422) in later headers.
+- Block 2040 holds type-0x30 pages (`0700 f807 0000 f807 …` / `ffff dfff`), fully written on lanes 6-7 and partly on 4-5.
+- Full SLC dumps of blocks 2040 and 2041 from all 8 lanes: `nand/session1/vfl-area/lane*/blk*/` (2048 pages, ~16 MiB raw).
+
+**Candidate 32 GB SFTL geometry** (to confirm by parsing the dumps):
+- buses 2, caus 4, lanes 8, blocks 2048, pages 256, subblocks 2032, vfl_pages 128, vfl_first 2040 (?), bootstrap {2041}, disk_pages 7812500.
+- Still unknown: map_batch, lpages (hidden tail) and the summary/sequence flags, which come from the FTL context that the VFL content pages point to.
+
+**Driver changes this implies:**
+- h2fmi: 2 chunks of 4112 per page (8192 data + 32 OOB); CE per lane; cau = (lane>>1)&1, ce = lane>>2.
+- The bus comes up in SDR from iBEC, so the SDR path (reset + power async + 0x23210) is the normal case here, not a fallback.
+
+### Touch fix confirmed (probe kernel, 2026-12-02 ~12:10)
+With `touchscreen-inverted-y`: top-left (94,156), bottom-right (3987,4096), middle (1941,2020), and a left->right drag
+x 23->3938 at y ~1934->2075 (71 samples). Both axes now run from the top-left corner. Fixed.
+
+## 2026-12-02 12:15: VFL parsed offline; read-only MTD driver built (not yet run)
+**VFL parse** (`tools/sftl_vfl.py nand/session1/vfl-area`, output `nand/session1/vfl-parse.txt`). Every check in Orchard's
+`sftl_vfl()` passes on the dumps:
+- 4 identical copies per page in both groups; unbroken age chains.
+- Group 0: 128 pages (62 headers). Group 1: 36 pages (17 headers).
+- Checkpoint: group 1 page 35, age 0xffffff5c. Header +10 = 16, +12 = +14 = **2032**; members at +0x100 = block 2041 on lanes 0-7.
+- Lane tables at g1 p16..p30: every lane leaves out block 0 and blocks 2032-2047; lanes 0-2 also leave out 2031. There are no flag values.
+So the 32 GB entry is: subblocks 2032, vfl_pages 128, bootstrap {2041}, VFL members ≥ 2032 (vfl_first 2032 holds, though 2040/2041 are the only
+used ones). A few older group-0 headers have +12 = 0x01a6 (422); the checkpoint does not.
+
+**Driver: why not Orchard's h2fmi.** It bakes 16 KiB pages into its header, KUnit tests and write paths, and changing it in place
+risks P105. The FTL (apple-sftl-core.c) assumes 4 KiB chunks × 4 per page in its address math (`& 3`, `/ 4`, `pages * 4`), its
+footer/summary checks (`chunks % 4`) and its buffers (APPLE_PPN_PAGE_SIZE). Some of those 4s may be iOS format facts, so the
+FTL port waits for real context data.
+
+**`VARIANT=nandmtd`** → `kit/build/j2a-nandmtd-staging.bin` (5012930d…, DTS `dts/s5l8945x-j2a-nandmtd.dts` with
+`orchard,register-mtd`). The same `apple-h2fmi-ro` driver also:
+- brings the bus up at probe, checks every package against the measured geometry (refuses anything else), and registers 16
+  read-only MTDs: `j2a-lane0..7` (normal, 256 pages per block) and `j2a-lane0..7-slc` (128), 8192 + 32 OOB per page. No write or
+  erase method and no MTD_WRITEABLE, so the MTD core returns -EROFS for every write. Orchard's h2fmi/SFTL, UBI and mtdblock stay
+  off (the build checks this). The compiled ro_ops table is unchanged; there are no write/erase/program symbols.
+- stream mode: `echo "stream LANE SLC FIRST N" > /dev/h2fmi-ro; cat /dev/h2fmi-ro` gives N records of
+  [status, ret, lane, slc] + 8224 raw (data + OOB).
+- Host: `tools/nandstream.py PORT OUT heads|pages|rows`. It pipes the stream through busybox `nc` over the USB ECM link
+  (device 169.254.77.2). The Mac binds to the gadget interface found by its MAC 02:10:5a:31:00:01 (IP_BOUND_IF).
+  `tools/nandrec.py` splits the records.
+
+**Session 2 plan:**
+1. `heads`: page 0 of every superblock 1-2031 (first member lane), ~17 MB. The OOB kind (0x1f / 1 / 2) classifies each block,
+   as `apple_sftl_load` does.
+2. Offline: find the context blocks and the open/closed user blocks from the heads.
+3. Stream those superblocks and the footers; then port SFTL's chunks-per-page and buffers to 8 KiB, add a writer=false 32 GB
+   geometry, and test the mount against the dumps before booting it.
+
+## 2026-12-02 12:51–13:10: session 2 (read-only MTD kernel) and the FTL port. iOS's disk now reads through Linux code.
+Boot: `STAGING=build/j2a-nandmtd-staging.bin scripts/boot-j2a.sh`.
+- **Probe and MTDs:** all 4 packages pass the geometry check at probe; 16 read-only MTDs registered. `/dev/mtd8` (lane 0 SLC) block 2041
+  page 0 is byte-identical to the session-1 dump.
+- **Streaming:** USB ECM (Mac en8, 169.254/16 self-assigned): 1.2 MB/s for per-page commands, ~5.9 MB/s for contiguous ones.
+- **Dumped (nand/session2, 460 MB total with session 1):**
+  - heads (page 0 of every superblock);
+  - tails (pages 254-255 of every lane of every superblock);
+  - full superblocks 978 and 330 (context), 218/1043/1476/1689/1993 (kind 0x02), and the open blocks 35/161/606;
+  - 7 single pages the mount asked for (`fetch-*.rows`).
+
+**What the media holds** (heads): 2005 user blocks (kind 0x01), 5 kind-0x02 blocks, 1 context (0x1f: block 978), 20 erased.
+- **Context block 978:** 82 chunks: base 2, stats 2, block table 4, user seq 8, read counts 2, map 64 (54 range records + 10
+  terminators). Orchard's native layout rounds each section to whole pages; at 2 chunks per page it predicts exactly this.
+- **Map:** lpages = 7812516 (7812500 + 16 hidden); map batch 64. The base names blocks 978 and 330. 330 is the previous context,
+  already reused for newer user data (an iOS behaviour Orchard's loader rejected). Block 934 (role CONTEXT in the table) is reused too.
+- **Footers** on 8 KiB pages use 2/4/6/8/10 chunks (multiples of 2, not 4), with `meta[1]>>1 == chunks`, the 0xffff tail and
+  span + chunks = 4096.
+
+**FTL port** (`sftl-port/`, patch `kit/patches-sftl-8k.diff`, 140+/88-):
+- The core, account and apple-ppn.h changes make chunks per page a runtime value (`lpp`) and size every page/OOB compare from the
+  geometry. The provider gains page_size/oob_size (0 = the old 16 KiB).
+- Native context tags use lpp-sized sections. A named context block that already holds user data is skipped (`reused_names`).
+- The read-only 32 GB geometry entry: subblocks 2032, vfl_pages 128, vfl_first 2032, bootstrap {2041}, map_batch 64,
+  disk 7812500, lpages 7812516, hidden_tail_type2, degrade_remnants, lpp 2, **writer false**. On top of that, apple_sftl_write and
+  VFL rotation refuse lpp != 4 (-EROFS / -EOPNOTSUPP); the writer code itself is untouched.
+- **Harness:** `sftl-port/build.sh` → `harness store.idx [lpages]`. It compiles Orchard's unmodified-layout C with clang against
+  `sftl-port/shim` and serves pages from the dumps (`tools/storeidx.py nand > sftl-port/store.idx`). A missing page goes to
+  missing.rows and is fetched with `nandstream.py rows`.
+
+**Result:** `apple_sftl_load` = 0 (read-only): 13419 page reads, 26519 map runs, checkpoint 0x18aa521a, journal/sequence 0x18ab4094.
+- **lpage 0 is byte-identical to `device/lwvm-lba0.bin`** (the LwVM header iOS read from /dev/rdisk0): sha256 23f10beb….
+- lpage 8192 (System, LwVM chunk 1) holds an HFSX header: v5, 4 KiB × 626275 blocks = 2.39 GiB, 0.17 GiB free.
+- lpage 638976 (Data, chunk 78) is ciphertext: iOS encrypts the Data partition with the EMF key in the FMI AES path
+  (ADT use-4k-aes-chain = 1). Linux will not read iOS's /var, and the shrink must happen from iOS (as in the P105 recipe).
+
+## 2026-12-02 13:30: read-only disk kernel built (not yet run)
+`VARIANT=nandsftl kit/scripts/build-kernel-j2a.sh` → `kit/build/j2a-nandsftl-staging.bin` (520829c5…, DTS `dts/s5l8945x-j2a-nandsftl.dts`
+with `orchard,register-mtd` + `orchard,register-sftl`).
+- Contents: the nandmtd kernel, plus Orchard's SFTL with the 8 KiB port copied into the tree (verified: the tree's files have the same
+  sha256 as `sftl-port/src`), and Orchard's block frontend, LwVM partition parser and HFS+.
+- `apple-h2fmi-ro` registers an "apple-sftl" provider with **read_page only**. Orchard's block driver makes a disk writable only with
+  program_page and a non-read-only map, so this disk is read-only twice over (and the 32 GB geometry has writer false).
+  Orchard's h2fmi stays off.
+- Expected on the device: `applesftl0` (7812500 × 4 KiB) and LwVM partitions p1 (System) and p2 (Data). Check
+  `mount -t hfsplus -o ro /dev/applesftl0p1 /mnt` and System/Library/CoreServices/SystemVersion.plist (9.3.6 / 13G37). Data is
+  EMF ciphertext and will not mount.
+
+## 2026-12-02 15:12: iOS's own filesystem read through Linux (read-only disk kernel)
+Boot: `STAGING=build/j2a-nandsftl-staging.bin scripts/boot-j2a.sh`.
+- The probe registered 16 MTDs and the read_page-only provider at 1.24 s.
+- **The SFTL loaded at 12.05 s** (read-only, "incomplete metadata publication": the 32 GB geometry has writer false) with
+  7812500 logical pages at sequence 413922062 (0x18ab4a0e). That is newer than the dumps, so this was a live replay of the
+  current media.
+- LwVM: `applesftl0: LwVM: p1 p2`. applesftl0 31250000 KiB, **p1 2505100 KiB (System), p2 28460660 KiB (Data)**.
+  sysfs ro = 1 on the disk and both partitions.
+- `mount -t hfsplus -o ro /dev/applesftl0p1 /mnt/sys`: SystemVersion.plist says **iPhone OS 9.3.6, build 13G37**; 85 apps in
+  /Applications; df shows 2.4G with 179.2M free.
+- The hfsplus "not cleanly unmounted" warning is expected: iOS's root was live when kloader ran. The mount was read-only anyway.
+- p2 (Data) reads as EMF ciphertext, as predicted.
+
+## 2026-12-02 15:43–15:50: 8 GiB Linux partition made from iOS
+See ios-tools/PARTITION.md. In short:
+- `hfs_resize` shrank /private/var to 20,553,781,248 bytes; then gptfdisk recreated Data (626281-5644293, original GUID and attributes)
+  and added `Linux` 5644294-7741445 (8 GiB).
+- The LwVM kext rewrote the on-flash header at once: Data chunks 78-690, Linux chunks 691-946, both contiguous and in order.
+  `/dev/disk0s1s3` exists.
+- The emulated GPT disk ends at Data's old end (7741445), not at the media size, so the plan moved down by 52,835 sectors.
+
+**Restart checked (2026-12-02 15:59:38 boot):** iOS booted normally and the user re-jailbroke it. /private/var is mounted (20,072,052 KiB, 12.3 GB free; iOS Settings shows about 11 GB available), `/dev/rdisk0s1s3` is present, and both LwVM header copies are byte-identical to the 15:50 write (ios-tools/after-reboot).

@@ -1,0 +1,100 @@
+#!/bin/zsh
+# Build the J2A kernel with the J1 kit's toolchain (GCC 11.4) and config/j1ap.config, embed build/initramfs,
+# append the tree's own s5l8945x-j2a.dtb, and pack build/<name>-staging.bin with the kit's build-staging.sh checks
+# (decompressor hook words, DTB placement, bootargs). This is how Orchard ran its tree on the J1 on 2026-11-06
+# (devices/j1/README.md). Does not talk to the iPad.
+#
+# The source is the j2a-bringup branch of Developerr86/linux: OrchardLinux/linux armv7 @30699238 plus the J1
+# touch fix, the J2A device tree, the read-only H2FMI/PPN driver, SwissPPNFTL on 8 KiB pages and J2A's NAND node.
+#   scripts/build-kernel-j2a.sh [git-ref]          (default: j2a-bringup)  -> build/j2a-staging.bin
+#   VARIANT=nandsftl scripts/build-kernel-j2a.sh    the read-only NAND stack: /dev/h2fmi-ro, 16 read-only MTDs,
+#     a read-only applesftl0 disk with LwVM partitions, HFS+ (read-only checks) -> build/j2a-nandsftl-staging.bin
+# Orchard's h2fmi (the writer), UBI and mtdblock stay off in both; the plain build has no MTD at all.
+set -euo pipefail
+ROOT=${0:A:h:h}; cd $ROOT
+REF=${1:-j2a-bringup}
+REPO=${KERNEL_REPO:-https://github.com/Developerr86/linux.git}
+VOL=orchard-linux-armv7          # case-sensitive tree, outside macOS's filesystem
+VARIANT=${VARIANT:-}
+NAME=j2a${VARIANT:+-$VARIANT}
+EXTRA_CFG=""; EXTRA_SYMS=""
+case $VARIANT in
+  '') ;;
+  nandsftl) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
+            EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_HFSPLUS_FS" ;;
+  *) echo "unknown VARIANT $VARIANT (none or nandsftl)"; exit 1 ;;
+esac
+[[ -d build/initramfs ]] || { echo "no build/initramfs"; exit 1; }
+[[ -f build/j1-boot.bin ]] || { echo "no build/j1-boot.bin"; exit 1; }
+
+cat config/j1ap.config > build/$NAME.config
+cat >> build/$NAME.config <<CFG
+CONFIG_INITRAMFS_SOURCE="/work/build/initramfs /work/initramfs.list"
+CONFIG_INITRAMFS_ROOT_UID=$(id -u)
+CONFIG_INITRAMFS_ROOT_GID=$(id -g)
+$EXTRA_CFG
+CFG
+
+mkdir -p build/logs
+echo "==> source $REPO $REF into volume $VOL"
+docker run --rm -e REF=$REF -e REPO=$REPO -e UIDGID=$(id -u):$(id -g) -v $VOL:/src alpine:3.20 sh -c '
+  set -e
+  apk add -q git >/dev/null
+  git config --global --add safe.directory /src/linux
+  if [ ! -f /src/linux/Makefile ]; then
+    git clone -q --depth 1 --branch "$REF" "$REPO" /src/linux
+  fi
+  cd /src/linux
+  [ "$(git rev-parse --abbrev-ref HEAD)" = "$REF" ] || { echo "the tree in the volume is on $(git rev-parse --abbrev-ref HEAD), not $REF"; exit 1; }
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "the tree in the volume has uncommitted changes"; git status --short; exit 1; }
+  echo "tree $(git rev-parse HEAD) $(git log -1 --format=%s)"
+  chown -R "$UIDGID" /src'
+echo "==> compile $REF (log: build/logs/kernel.log)"
+docker run --rm -i -u $(id -u):$(id -g) -e HOME=/tmp -e NAME=$NAME -e EXTRA_SYMS="$EXTRA_SYMS" -v "$ROOT:/work" -v $VOL:/src -w /work j1-kit-build \
+  bash -s > build/logs/kernel.log 2>&1 <<'SH' || { tail -40 build/logs/kernel.log; exit 1; }
+set -euo pipefail
+T=/src/linux
+# The NAND driver must not contain a program, erase or data-in path (see the file's header).
+if grep -nE '0x8a|0x17|0x6a|0xd7|0x80, *0x|ro_sdr_transmit|data_in' $T/drivers/misc/apple-h2fmi-ro.c; then
+  echo 'apple-h2fmi-ro.c: write-side opcode or path found'; exit 1; fi
+make -C $T -s multi_v7_defconfig
+$T/scripts/kconfig/merge_config.sh -m -O $T $T/.config /work/build/$NAME.config
+make -C $T -s olddefconfig
+for s in CONFIG_ARCH_APPLE_S5L CONFIG_SERIAL_EARLYCON CONFIG_USB_CDC_COMPOSITE CONFIG_TOUCHSCREEN_APPLE_Z2 CONFIG_BRCMFMAC_USB CONFIG_ARM_APPENDED_DTB CONFIG_PHY_APPLE_S5L_USB CONFIG_USB_DWC2_PERIPHERAL $EXTRA_SYMS; do
+  grep -q "^$s=y" $T/.config || { echo "config: $s is not =y"; exit 1; }
+done
+if [ "$NAME" = j2a-nandsftl ]; then
+  # MTD on for the read-only lanes only: no Orchard NAND writer, no UBI, no block layer on top.
+  for s in CONFIG_MTD_APPLE_H2FMI CONFIG_MTD_UBI CONFIG_MTD_BLOCK CONFIG_MTD_BLOCK_RO CONFIG_MTD_APPLE_SFTL_KUNIT_TEST; do
+    grep -q "^$s=[ym]" $T/.config && { echo "config: $s must stay off"; exit 1; }
+  done
+else
+  grep -q '^CONFIG_MTD=y' $T/.config && { echo 'config: CONFIG_MTD must stay off'; exit 1; }
+fi
+# Report kit-fragment symbols that this tree does not know (they would be silently dropped).
+grep -oE '^CONFIG_[A-Z0-9_]+=' /work/build/$NAME.config | tr -d = | sort -u | while read s; do
+  grep -qE "^($s=|# $s is not set)" $T/.config || echo "note: $s not in tree's Kconfig result"
+done
+cp $T/.config /work/build/$NAME.kernel.config
+make -C $T -j"$(nproc)" zImage apple/s5l8945x-j2a.dtb
+cp $T/arch/arm/boot/zImage /work/build/zImage
+cp $T/arch/arm/boot/dts/apple/s5l8945x-j2a.dtb /work/build/s5l8945x-j2a.dtb
+arm-linux-gnueabihf-gcc --version | head -1
+SH
+DTB=build/s5l8945x-j2a.dtb
+grep -E '^tree |^note:' build/logs/kernel.log || true
+
+python3 -I - build/zImage $DTB build/j1-zImage-dtb <<'PY'
+import sys
+from pathlib import Path
+z = Path(sys.argv[1]).read_bytes(); dtb = Path(sys.argv[2]).read_bytes()
+assert dtb[:4] == bytes.fromhex("d00dfeed"), "dtb magic"
+out = z + bytes((8 - len(z) % 8) % 8) + dtb      # the decompressor reads the FDT at _edata
+Path(sys.argv[3]).write_bytes(out)
+print(f"zImage {len(z)} bytes + dtb {len(dtb)} -> {len(out)}")
+PY
+# The kit's packer and checks, unchanged; then name the result for this board.
+bash scripts/build-staging.sh
+mv build/j1-staging.bin build/$NAME-staging.bin
+shasum -a 256 build/j1-boot.bin build/zImage $DTB build/$NAME-staging.bin | sed "s|$ROOT/||; s|  .*/|  |" > build/$NAME-SHA256SUMS
+cat build/$NAME-SHA256SUMS
