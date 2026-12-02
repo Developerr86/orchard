@@ -4,7 +4,7 @@ What it took to boot Linux on an iPad3,3 (A5X, S5L8945X, board 0x04) from a jail
 iOS 9.3.6 (13G37), and to read its 32 GB Hynix PPN flash through Orchard's FTL. Everything here ran on
 one unit, from RAM, on 2026-12-02. Nothing was written to the NAND by Linux. The kernel side (the J2A device
 tree, the J1 touch fix, the read-only NAND driver and SwissPPNFTL on 8 KiB pages) is the `j2a-bringup`
-branch of [Developerr86/linux](https://github.com/Developerr86/linux/commits/j2a-bringup), five commits on OrchardLinux/linux `armv7` @30699238. The host tools,
+branch of [Developerr86/linux](https://github.com/Developerr86/linux/commits/j2a-bringup), eleven commits on OrchardLinux/linux `armv7` @30699238. The host tools,
 scripts and the dated lab notes are in [`devices/j2a/bringup/`](../../devices/j2a/bringup/).
 
 References: the [J1 entry](../../devices/j1/README.md) and Stephen Cox's
@@ -19,14 +19,14 @@ References: the [J1 entry](../../devices/j1/README.md) and Stephen Cox's
 | Boot chain | J2A iBSS/iBEC (iBoot-2817.60.2) patched at the J1 sites; kloader → iBSS (kDFU) → raw-go iBEC → loader + zImage + DTB |
 | Kernel | OrchardLinux/linux `armv7` @30699238, GCC 11.4 with the J1 kit's config; `Linux j2a 6.12.0 SMP`, both Cortex-A9 cores |
 | Device tree | `s5l8945x-j2a.dts` includes J1's and sets the J2A identity ([719cf216](https://github.com/Developerr86/linux/commit/719cf216f)); the modem left unclaimed; J1 gains `touchscreen-inverted-y` ([c56f9237](https://github.com/Developerr86/linux/commit/c56f92378)) |
-| Display, backlight | simplefb 2048×1536×32, fbcon rotated to portrait, WLED on |
+| Display, backlight | RAM boots: simplefb 2048×1536×32, fbcon rotated to portrait. Omarchy: simpledrm presenting 1536×2048 upright, turned in the kernel's copy (section 10); WLED backlight dims and wakes |
 | Touch | Z2 firmware and calibration loaded; axes verified at the four corners |
-| Wi-Fi | BCM4330 over HSIC, firmware 5.102.30.56 loaded, `wlan0` with the unit's MAC (association not tried) |
+| Wi-Fi | BCM4330 over HSIC, firmware 5.102.30.56 loaded, `wlan0` with the unit's MAC; Omarchy's Settings lists nearby networks (association not tried) |
 | USB | g_cdc: ACM root shell and ECM networking (used for bulk NAND dumps at up to 5.9 MB/s) |
 | Charging | the kit's `charge-up` raises PMU 0x3e from 0x02 (~100 mA) to 0x4a (~1000 mA) |
 | NAND | new read-only driver (8 KiB pages, CE0+CE1); 16 read-only MTDs; Orchard's SFTL ported to 8 KiB pages |
 | Storage | iOS's disk as read-only `applesftl0`; LwVM p1/p2; iOS's System HFSX mounts read-only and reads 9.3.6 / 13G37 |
-| Install | **Omarchy A runs from the iPad's flash**: 8 GiB LwVM partition 3 written from iOS, mounted read-only through the SFTL with a tmpfs overlay; desktop upright and touch working, very slow (software rendering) |
+| Install | **Omarchy A runs from the iPad's flash**: 8 GiB LwVM partition 3 written from iOS, mounted read-only through the SFTL with a tmpfs overlay; boots to the home screen in about 1 min; app drawer, Settings, notification and control centres usable by touch, slowly (software rendering) |
 
 ## 1. Why J2A was "known" only, and what differs from J1 and P105
 
@@ -276,12 +276,56 @@ checkpoints and moved data. A tracing kernel named the check, `sftl_check_contex
 - It is very slow: software rendering of 1536×2048 on two 1 GHz Cortex-A9s.
 - `orchard-ssh` and `orchard-usb-network` fail: the static dropbear and busybox come only with Orchard's tools bundle.
 
+## 10. Making the desktop usable (2026-12-02)
+
+**Rotation in the kernel.** With wlroots turning the output, labwc spent 72 % of a core compositing (31 % unrotated):
+pixman has no fast path for a turned composite.
+- [f0019837](https://github.com/Developerr86/linux/commit/f0019837b) gives simpledrm an opt-in device-tree `rotation`
+  (0/90/270). It presents the upright mode and turns each damage rectangle as it copies.
+- [89eb7585](https://github.com/Developerr86/linux/commit/89eb75856) copies in 32×32 tiles.
+- [5d670942](https://github.com/Developerr86/linux/commit/5d6709422) uses `rotation = <90>`. wlroots applies the inverse
+  of an output transform, so its "270" is this 90.
+- [1eb9f2e6](https://github.com/Developerr86/linux/commit/1eb9f2e64) gives simpledrm the framebuffer as a no-map
+  reserved `memory-region`. Through `reg` alone, simpledrm treats it as I/O memory, and ARM's `_memcpy_toio` stores one
+  byte at a time.
+- Result: output 1536×2048, transform normal, labwc idle at 0 %, touch matching with no `wlr-randr`.
+
+**Boot time** fell from 5 min 35 s to **1 min 16 s** (userspace 54 s):
+- `omarchy-pacman-init` rebuilt pacman's keyring on every boot, 4 min 13 s of CPU. It is masked: the RAM overlay loses
+  the keyring anyway, and pacman can't install to the read-only root.
+- The ConditionNeedsUpdate units (ldconfig and others) ran every boot because `/etc/.updated` and `/var/.updated` never
+  persist. The image stamps both with `/usr`'s mtime, as `systemd-update-done` does.
+
+**Touch latency was the shell, not touch.** The digitizer's interrupts and labwc kept up; the Omarchy shell (quickshell,
+Qt Quick software backend) did not. A few taps cost it about 15 s of CPU.
+- **Animations.** `Commons/Style.qml` switches animations off for CPU-rendered machines only via `hyprctl -j getoption
+  animations:enabled`. Under labwc, `hyprctl` is missing, so every animation is rasterised at 1536×2048. Forcing
+  `reduceMotion` on (tested live in the RAM overlay) made the notification and control centres and Settings usable.
+- **The image picker** (`omarchy-picker-process`):
+  - it drops the software backend for llvmpipe;
+  - while it starts and while it's open, it runs `qs ipc … picker ping` every 0.1–0.2 s. Each ping is a new Qt process
+    using about 45 % CPU for a second or more.
+- Smaller costs:
+  - the brightness panel runs a Python status poll every 5 s;
+  - the first input after idle starts a Python helper;
+  - the missing `hyprctl` and `omarchy-audio-output-sink` fail on every call.
+- **Stuck contact.** apple-z2 sometimes reads a bad frame header (`ea 0X …`) or no frame. A lost lift-off report left
+  `BTN_TOUCH` down with no finger on the glass, and the control centre then ignored every touch until a good report
+  arrived.
+
 ## Open
 
-- Persist the 270° output transform for this panel; add dropbear and busybox (SSH, USB network) to the image.
-- Speed: software rendering at 1536×2048. Candidates: a lower render load (scale, fewer animations), or GPU support
-  for the SGX543MP4.
-- Wi-Fi association, Bluetooth, audio, buttons and battery are untested on J2A (J1 has them from Cascadia).
+- **Touch:** apple-z2 should report all contacts lifted when a frame is bad or lost.
+- **Speed:**
+  - a half-resolution simpledrm presentation (768×1024, pixels doubled in the copy; `omarchy-panel-scale` already gives
+    768×1024 scale 1);
+  - in the J2A image: reduceMotion on by default, a picker that waits on its own process instead of spawning pings, no
+    brightness poll;
+  - longer term, GPU support for the SGX543MP4.
+- **SSH and USB networking:** add dropbear and busybox to the image.
+
+- Wi-Fi association, audio, buttons and battery are untested on J2A (J1 has them from Cascadia). Bluetooth has no
+  kernel support yet: the BCM4330's Bluetooth half is on a UART and needs hci_uart (BCM), a DT node, BT_REG_ON and a `.hcd`.
 - Orchard's own clang kernel build has not booted on J2A (the loader's hooks are GCC 11.4's).
 - The NAND driver should move into `mtd-apple-h2fmi` (page size and CE per lane), and the SFTL port upstream.
 - A writer for 8 KiB pages (append, footers and checkpoints at two chunks a page) is not started. The read-only root

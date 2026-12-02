@@ -62,6 +62,27 @@ cat > $S/etc/systemd/system/serial-getty@ttyGS0.service.d/10-j2a-autologin.conf 
 ExecStart=
 ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin root - $TERM
 EOF
+# The root is read-only with a RAM overlay, so whatever a boot builds into /etc or /var is gone at power-off.
+#  - omarchy-pacman-init rebuilt pacman's keyring on every boot: 4 min 13 s of CPU on the A5X (2026-12-02).
+#    Masked: pacman cannot install onto the read-only root anyway.
+#  - ConditionNeedsUpdate units (ldconfig 21 s, hwdb, journal catalog...) ran on every boot because /etc/.updated
+#    and /var/.updated never persist. Stamp them as systemd-update-done does: /usr's mtime as TIMESTAMP_NSEC, and
+#    as the files' own mtime.
+ln -sf /dev/null $S/etc/systemd/system/omarchy-pacman-init.service
+rm -f $S/etc/systemd/system/multi-user.target.wants/omarchy-pacman-init.service
+python3 - "$S" <<'PY'
+import os, sys
+root = sys.argv[1]
+ns = os.stat(os.path.join(root, "usr")).st_mtime_ns
+for d in ("etc", "var"):
+    f = os.path.join(root, d, ".updated")
+    with open(f, "w") as out:
+        out.write("# This file was created by systemd-update-done. Its only purpose is to hold a\n"
+                  "# timestamp of the time this directory was updated. See man:systemd-update-done.service(8).\n"
+                  f"TIMESTAMP_NSEC={ns}\n")
+    os.utime(f, ns=(ns, ns))
+print("stamped /etc/.updated and /var/.updated with /usr's mtime", ns)
+PY
 install -d -m 0755 $S/etc/orchard
 cat > $S/etc/orchard/j2a-image.json <<'EOF'
 {"board": "j2a", "kind": "experimental bring-up root, hand-built (not orchard build)",

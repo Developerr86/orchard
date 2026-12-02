@@ -424,3 +424,92 @@ See ios-tools/PARTITION.md. In short:
 - **Failed units.** `orchard-ssh` (no /usr/bin/dropbear) and `orchard-usb-network`: usb0 got 172.16.42.1/30, then the
   unit failed on its busybox DHCP. public_root adds Orchard's static dropbear/busybox only with Orchard's tools bundle.
   Audio and Wi-Fi are not set up (muted; no network).
+
+## 2026-12-02 18:30: why the desktop is slow, and kernel-side rotation
+**Measured on the running desktop** (serial, one session):
+- vmstat: no I/O wait, no swapping, about 40 % user + 20 % system.
+- **labwc** used 80 % of a core even idle; `qs` 3-8 %. The display committed only about 2-3 frames/s (framebuffer
+  changes in 50 samples over 5 s), so each frame cost about 200 ms of near-full-screen software compositing.
+- **A/B on the same content:** labwc **72 %** with `transform 270`, **31 %** unrotated (pixman has no fast path for a
+  turned composite). On the idle home screen it was still 51 % with about 2.6 frames/s: something on screen keeps
+  damaging (not the rotate or brightness daemons, which exit without sensors).
+
+**Fix 1: rotate in the kernel.** Linux fork:
+- `f0019837b` `drm/tiny: simpledrm: Turn a rotated scanout in the copy`: an opt-in DT `rotation` (0/90/270). simpledrm
+  presents the upright mode, and every column of a damage rectangle becomes one scanout-row run, built in a row buffer
+  and written with `iosys_map_memcpy_to`. Native format only; no panic screen when rotated. checkpatch clean, W=1 clean.
+- `bbd3f30f4` `ARM: dts: apple: j1: Turn the framebuffer for simpledrm` (`rotation = <270>` on the iPad 3 framebuffer).
+- The omarchy variant's CONFIG_CMDLINE is now `j2a.root=/dev/applesftl0p3 fbcon=rotate:0` (fbcon must not turn it again).
+- Built `kit/build/j2a-omarchy-staging.bin` (4e7bea64…). Not yet booted. Expect a 1536x2048 output with transform normal
+  and touch matching without wlr-randr.
+
+**Still open:** the idle damage source (try `WLR_SCENE_DEBUG_DAMAGE=highlight`) and why small damage costs about a full
+frame.
+
+## 2026-12-02 19:00: speed fixes before the next boot
+**Measured on the kernel-rotation boot** (`rotation = <270>`, untiled):
+- Output 1536x2048, transform normal. **labwc 0 % idle, 1 framebuffer change in 50 samples** (it was 51-72 % and 13 with
+  wlroots rotating).
+- But the picture was upside down, and the untiled turned copy visibly swept the screen; `transform 180` was applied live
+  for the user.
+- systemd-analyze: **userspace 5 min 15 s**; `omarchy-pacman-init` 4 min 12.8 s, ldconfig 21.4 s,
+  dev-applesftl0p3 17.5 s, udev-trigger 15.9 s, NetworkManager 14.5 s. qs already runs `QT_QUICK_BACKEND=software`.
+
+**Fixes (Linux fork, normal pushes on top; a force-push to rewrite was refused):**
+- `89eb75856` `drm/tiny: simpledrm: Copy a turned scanout in tiles` (32x32: a tile reads short runs of 32 rows).
+- `5d6709422` `ARM: dts: apple: j1: Turn the framebuffer the way fbcon does`: **rotation = <90>**, i.e. upright (x, y)
+  at scanout (2047 - y, x), as fbcon rotate:1. wlroots applies the inverse of an output transform, so its
+  "transform 270" is this 90.
+- `1eb9f2e64` `ARM: dts: apple: j1: Give simpledrm the framebuffer as memory`: reserved-memory `fb_mem`
+  (0xbdb00000, 12 MiB, no-map) as the framebuffer's memory-region. Through "reg" alone simpledrm used I/O memory, and ARM's
+  `_memcpy_toio` is a `writeb` loop (one byte per store, checked in arch/arm/kernel/io.c).
+- Kernel `kit/build/j2a-omarchy-staging.bin` 11fc546e….
+- Still to tidy: checkpatch flags 3 lines over 100 columns in the tile loop.
+
+**Image** (`make-root-image.sh`, rebuilt):
+- masks `omarchy-pacman-init` (the RAM overlay loses the keyring anyway);
+- stamps /etc/.updated and /var/.updated with /usr's mtime (TIMESTAMP_NSEC), so ConditionNeedsUpdate units skip.
+- New image sha256 **65799a8e…**, 711,979 blocks in the same 7 range starts. It must be rewritten from iOS
+  (`write-root.sh write`) before booting it.
+
+## 2026-12-02 19:17–19:45: tiled + memory-region boot, and why touch felt dead
+Root rewritten from iOS (image 65799a8e…, all 7 ranges verified), kernel 11fc546e….
+- **Upright** without wlr-randr; output 1536x2048, transform normal, scale 2. dmesg: `preferring "memory-region"`,
+  `turned 90 degrees: presenting 1536x2048`. The boot log still sweeps, but faster.
+- **Boot 1 min 16 s total, userspace 54 s** (was 5 min 35 s). The user saw the home screen about 1 min after the boot log
+  (was 2 min+).
+- **Touch reaches the kernel** (apple-z2 IRQ 341 → 983 → 1183 → 1690 across the session) and labwc handles it. The latency
+  is in userspace:
+  - **The shell animates on the CPU.** Commons/Style.qml `reduceMotion` ("off with Hyprland's own animations, as `omarchy
+    toggle animations` turns them off for machines that render on the CPU") is read only from `hyprctl -j getoption
+    animations:enabled`. Under labwc hyprctl is missing, so it stays false and every animation is rasterised in software at
+    1536x2048. A few taps cost the shell about 15 s of CPU.
+    **Live test** (RAM overlay only): reduceMotion true, shell restarted (environment copied from the old one, without
+    OMARCHY_START_LOCKED). The user could then pull down the notification and control centres and use Settings: "a bit
+    faster".
+  - **The image picker** (`omarchy-picker-process`, the theme/background chooser):
+    - it runs Qt Quick on llvmpipe (`env -u QT_QUICK_BACKEND … QSG_RHI_BACKEND=opengl`);
+    - its readiness loop calls `qs ipc … picker ping` every 0.1–0.2 s while starting and while open. Each ping is a new Qt
+      process at about 45 % CPU for 1 s or more, which starves the picker it waits for.
+  - Smaller costs:
+    - the brightness panel runs `python3 arch-ipad-auto-brightness status` about every 5 s while open;
+    - the first input after idle starts `python3 omarchy-powerctl input`;
+    - `hyprctl` and `omarchy-audio-output-sink` are missing and keep failing.
+- **Stuck contact.** Dragging the brightness slider "froze" the control centre: EVIOCGKEY showed **BTN_TOUCH down with no
+  finger on the glass**. apple-z2 had logged 11 `bad frame header ea 0X …` / `no frame after 4 tries` since 387 s, and a
+  dropped lift-off report leaves the last contact down. The control centre then ignores every new touch. The digitizer IRQ
+  line read high (not held), and later reports cleared it. Closed the control centre with
+  `omarchy-shell omarchy.controlcenter close`.
+- **Wi-Fi** scans (Settings lists nearby networks); not joined yet. **Bluetooth** has no kernel support or device
+  (no /sys/class/bluetooth); the BCM4330's BT half is on a UART and needs hci_uart/BCM, a DT node, BT_REG_ON and a .hcd patch.
+- No kernel panic at any point; the backlight (apple-pmu-wled, 0–2047) is writable by `tablet` (video group).
+
+**Next boot** (build on the Mac first; write and boot only on the user's go):
+1. apple-z2: release all contacts when a frame is bad or lost.
+2. simpledrm: an opt-in half-resolution presentation (768x1024, pixels doubled in the copy). omarchy-panel-scale already maps
+   768x1024 to scale 1, which means 4× fewer pixels for qs, labwc and the copy.
+3. Image changes:
+   - reduceMotion on;
+   - the picker waits on its child's pid instead of spawning ping processes, and uses the software backend;
+   - the brightness panel stops polling;
+   - dropbear for SSH.
