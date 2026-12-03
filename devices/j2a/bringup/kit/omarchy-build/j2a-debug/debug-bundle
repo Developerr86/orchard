@@ -1,0 +1,67 @@
+#!/bin/bash
+# J2A measuring boot: everything for the analysis as one tar.gz on stdout. Run as root, by j2a-usbnet's socat on
+# 169.254.77.2:7777 (`nc 169.254.77.2 7777 > bundle.tgz` from the Mac) or by hand. Reads only; writes a temporary
+# directory in /run and removes it.
+set -u
+umask 077
+work=$(mktemp -d /run/j2a-bundle.XXXXXX) || exit 1
+trap 'rm -rf "$work"' EXIT
+b=$work/j2a-debug-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$b"/kernel "$b"/user "$b"/system
+c() { local f=$1; shift; timeout 60 "$@" > "$b/$f" 2>&1 || true; }
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+tr=/sys/kernel/tracing; [[ -e $tr/trace ]] || tr=/sys/kernel/debug/tracing
+
+c system/date.txt date --iso-8601=ns
+c system/uptime.txt cat /proc/uptime
+c system/uname.txt uname -a
+c system/cmdline.txt cat /proc/cmdline
+c system/cpuinfo.txt cat /proc/cpuinfo
+c system/config.txt sh -c 'zcat /proc/config.gz'
+c system/ps.txt ps -eo pid,ppid,lwp,nlwp,etimes,time,pcpu,rss,vsz,stat,ni,pri,wchan:24,args --sort=-time
+c system/threads.txt ps -eLo pid,lwp,etimes,time,pcpu,stat,comm --sort=-time
+c system/meminfo.txt cat /proc/meminfo
+c system/vmstat.txt cat /proc/vmstat
+c system/stat.txt cat /proc/stat
+c system/interrupts.txt cat /proc/interrupts
+c system/softirqs.txt cat /proc/softirqs
+c system/schedstat.txt cat /proc/schedstat
+c system/pressure.txt sh -c 'for r in cpu memory io; do echo "== $r"; cat /proc/pressure/$r; done'
+c system/zram.txt sh -c 'swapon --show; for f in /sys/block/zram0/{mm_stat,io_stat,comp_algorithm,disksize}; do echo "== $f"; cat $f; done'
+c system/mounts.txt cat /proc/mounts
+c system/df.txt df -h
+c system/lsmod-devices.txt sh -c 'ls -l /dev/dri /dev/input; cat /proc/bus/input/devices'
+c system/net.txt sh -c 'ip -s address; ip route; nmcli -t device 2>/dev/null'
+c system/rfkill.txt rfkill list
+c system/sched-per-task.txt sh -c 'for p in /proc/[0-9]*; do s=$(cat $p/schedstat 2>/dev/null) && echo "${p#/proc/} $(cat $p/comm 2>/dev/null) $s"; done'
+
+c kernel/dmesg.txt dmesg
+c kernel/counters.txt sh -c 'grep -r . /sys/kernel/debug/apple-z2 /sys/kernel/debug/apple-h2fmi-ro 2>&1; cat /sys/kernel/debug/dri/*/simpledrm_copy'
+c kernel/dri-state.txt sh -c 'cat /sys/kernel/debug/dri/*/state'
+c kernel/trace.txt cat $tr/trace
+c kernel/trace-stat.txt sh -c "cat $tr/per_cpu/cpu*/stats"
+c kernel/wakeup-latency.txt sh -c "cat $tr/tracing_max_latency; cat $tr/current_tracer"
+c kernel/sftl.txt sh -c 'grep -r . /sys/block/applesftl0/stat /sys/block/applesftl0/queue/{scheduler,read_ahead_kb,nr_requests,max_sectors_kb} 2>&1; cat /proc/diskstats'
+c kernel/initcalls.txt sh -c "dmesg | grep -E 'initcall .* returned .* after' | awk '{for(i=1;i<=NF;i++) if(\$i==\"after\") print \$(i+1), \$0}' | sort -rn | head -80"
+
+c system/journal.txt journalctl -b -o short-monotonic --no-pager
+c system/analyze-time.txt systemd-analyze time
+c system/analyze-blame.txt systemd-analyze blame
+c system/analyze-chain.txt systemd-analyze critical-chain
+c system/analyze-plot.svg systemd-analyze plot
+c system/failed.txt systemctl --failed --no-pager
+c system/user-units.txt sh -c 'systemctl --user -M tablet@ list-units --no-pager; systemctl --user -M tablet@ --failed --no-pager'
+
+cp -a /run/j2a-debug "$b/j2a-debug" 2>/dev/null
+rm -f "$b/j2a-debug/mark"
+rt=/run/user/1000
+mkdir -p "$b/user/runtime" "$b/user/quickshell"
+cp -a "$rt"/*.log "$b/user/runtime/" 2>/dev/null
+for d in "$rt"/quickshell/by-id/*/; do
+  [[ -d $d ]] && mkdir -p "$b/user/quickshell/$(basename "$d")" && cp -a "$d"/log.log "$d"/instance.lock "$b/user/quickshell/$(basename "$d")/" 2>/dev/null
+done
+c user/wlr-randr.txt runuser -u tablet -- env XDG_RUNTIME_DIR=$rt WAYLAND_DISPLAY=wayland-0 wlr-randr
+c user/cache-du.txt du -a /home/tablet/.cache
+# The caches the shell and its tools built this boot: the next image can carry them (QML compiled, thumbnails, ...).
+tar -C /home/tablet -cf "$b/user/home-cache.tar" .cache 2>/dev/null
+tar -C "$work" -czf - "$(basename "$b")"

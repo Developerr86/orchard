@@ -1,0 +1,16 @@
+[Unit]
+Description=J2A measuring boot: 169.254.77.2 on the USB cable and the debug bundle on port 7777
+After=sys-subsystem-net-devices-usb0.device orchard-usb-network.service
+BindsTo=sys-subsystem-net-devices-usb0.device
+
+[Service]
+# Link-local, so the Mac's end of the cable configures itself. Only the cable reaches it; the port sends a bundle
+# of logs (/usr/lib/j2a/debug-bundle) and reads nothing.
+ExecStartPre=/usr/bin/ip link set usb0 up
+ExecStartPre=-/usr/bin/ip address add 169.254.77.2/16 dev usb0
+ExecStart=/usr/bin/socat TCP-LISTEN:7777,bind=169.254.77.2,reuseaddr,fork EXEC:/usr/lib/j2a/debug-bundle
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

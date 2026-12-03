@@ -1,0 +1,235 @@
+#!/usr/bin/python3
+"""J2A measuring boot: one long-lived sampler, so Python starts once.
+
+Every INTERVAL seconds a JSON line in /run/j2a-debug/samples.jsonl:
+  CPU split and context switches from /proc/stat, run queue, pressure stall averages and totals, memory and swap,
+  major faults and swap traffic, every interrupt line that fired, the top processes by CPU since the last sample,
+  and the kernel's J2A counters (simpledrm_copy, apple-h2fmi-ro, apple-z2) from debugfs.
+Every touch in /run/j2a-debug/touch.log: contact down and up from the touchscreen's evdev node, with the event's own
+timestamp and how late this reader saw it, and the reports per touch.
+Markers: `echo text > /run/j2a-debug/mark` (or /usr/lib/j2a/mark text) is timestamped into both files, to tie a
+person's actions to the samples. Read-only apart from its own files; it never grabs the input device.
+"""
+import glob
+import json
+import os
+import select
+import struct
+import sys
+import time
+
+OUT = "/run/j2a-debug"
+INTERVAL = 3.0
+TOP = 12
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+BTN_TOUCH, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_MT_X, ABS_MT_Y = 330, 0x2F, 0x39, 0x35, 0x36
+EVENT = struct.Struct("IIHHi")       # 32-bit kernel ABI: 32-bit seconds and microseconds, whatever userspace's time_t
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def mono():
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+def procs():
+    out = {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                st = f.read()
+        except OSError:
+            continue
+        r = st.rfind(b")")
+        rest = st[r + 2:].split()
+        out[int(pid)] = (st[st.find(b"(") + 1:r].decode(errors="replace"), int(rest[11]) + int(rest[12]),
+                         int(rest[21]) * 4, int(rest[1]))
+    return out
+
+
+def cmdline(pid):
+    c = read(f"/proc/{pid}/cmdline").replace("\0", " ").strip()
+    return c[:160]
+
+
+def interrupts():
+    out = {}
+    for line in read("/proc/interrupts").splitlines()[1:]:
+        parts = line.split()
+        if not parts or not parts[0].endswith(":"):
+            continue
+        counts = []
+        for p in parts[1:3]:
+            if p.isdigit():
+                counts.append(int(p))
+        name = " ".join(x for x in parts[1 + len(counts):] if not x.isdigit())
+        out[parts[0][:-1] + " " + name[-40:]] = sum(counts)
+    return out
+
+
+def stat():
+    out = {}
+    for line in read("/proc/stat").splitlines():
+        f = line.split()
+        if not f:
+            continue
+        if f[0] == "cpu":
+            out["cpu"] = [int(x) for x in f[1:8]]        # user nice system idle iowait irq softirq
+        elif f[0] in ("ctxt", "processes", "procs_running", "procs_blocked"):
+            out[f[0]] = int(f[1])
+    return out
+
+
+def pressure():
+    out = {}
+    for res in ("cpu", "memory", "io"):
+        for line in read(f"/proc/pressure/{res}").splitlines():
+            f = line.split()
+            kv = dict(x.split("=") for x in f[1:])
+            out[f"{res}_{f[0]}"] = {"avg10": float(kv["avg10"]), "total_us": int(kv["total"])}
+    return out
+
+
+def meminfo():
+    want = ("MemAvailable", "Cached", "Shmem", "SwapTotal", "SwapFree", "Dirty", "AnonPages")
+    out = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        if k in want:
+            out[k] = int(v.split()[0])
+    return out
+
+
+def vmstat():
+    want = ("pgmajfault", "pgfault", "pswpin", "pswpout", "pgpgin")
+    out = {}
+    for line in read("/proc/vmstat").splitlines():
+        k, _, v = line.partition(" ")
+        if k in want:
+            out[k] = int(v)
+    return out
+
+
+def counters():
+    out = {}
+    for d in ("/sys/kernel/debug/apple-z2", "/sys/kernel/debug/apple-h2fmi-ro"):
+        for f in sorted(glob.glob(d + "/*")):
+            v = read(f).strip()
+            if v.isdigit():
+                out[os.path.basename(d) + "." + os.path.basename(f)] = int(v)
+    for f in glob.glob("/sys/kernel/debug/dri/*/simpledrm_copy"):
+        for line in read(f).splitlines():
+            k, _, v = line.partition(" ")
+            if v.isdigit():
+                out["simpledrm." + k] = int(v)
+    return out
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    if not os.path.ismount("/sys/kernel/debug"):
+        os.system("mount -t debugfs none /sys/kernel/debug")
+    mark = os.path.join(OUT, "mark")
+    if not os.path.exists(mark):
+        os.mkfifo(mark, 0o622)
+    mark_fd = os.open(mark, os.O_RDONLY | os.O_NONBLOCK)
+    keep = os.open(mark, os.O_WRONLY | os.O_NONBLOCK)    # so the FIFO never reads as end-of-file
+    samples = open(os.path.join(OUT, "samples.jsonl"), "a", buffering=1)
+    touch = open(os.path.join(OUT, "touch.log"), "a", buffering=1)
+    samples.write(json.dumps({"start": time.time(), "mono": mono(), "uname": list(os.uname()),
+                              "cmdline": read("/proc/cmdline").strip(), "hz": os.sysconf("SC_CLK_TCK"),
+                              "cpuinfo": read("/proc/cpuinfo")}) + "\n")
+    ev_fd = None
+    for path in sorted(glob.glob("/dev/input/event*")):
+        if "TouchScreen" in read(f"/sys/class/input/{os.path.basename(path)}/device/name"):
+            ev_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            touch.write(f"# {path}, event time is CLOCK_REALTIME; lag = when this reader saw it\n")
+    slot, contacts, reports, pend = 0, {}, 0, b""
+
+    prev_p, prev_i, prev_s, prev_v, prev_t = procs(), interrupts(), stat(), vmstat(), mono()
+    next_t = prev_t + INTERVAL
+    while True:
+        fds = [mark_fd] + ([ev_fd] if ev_fd is not None else [])
+        r, _, _ = select.select(fds, [], [], max(0.0, next_t - mono()))
+        if mark_fd in r:
+            for text in os.read(mark_fd, 4096).decode(errors="replace").splitlines():
+                line = {"mark": text, "time": time.time(), "mono": mono()}
+                samples.write(json.dumps(line) + "\n")
+                touch.write(f"{time.time():.3f} MARK {text}\n")
+        if ev_fd is not None and ev_fd in r:
+            pend += os.read(ev_fd, EVENT.size * 256)
+            now = time.time()
+            while len(pend) >= EVENT.size:
+                sec, usec, typ, code, val = EVENT.unpack_from(pend)
+                pend = pend[EVENT.size:]
+                t = sec + usec / 1e6
+                if typ == EV_ABS and code == ABS_MT_SLOT:
+                    slot = val
+                elif typ == EV_ABS and code == ABS_MT_TRACKING_ID:
+                    if val >= 0:
+                        contacts[slot] = {"id": val, "t": t, "x": None, "y": None, "reports": 0}
+                    elif slot in contacts:
+                        c = contacts.pop(slot)
+                        touch.write(f"{t:.3f} up   slot {slot} id {c['id']} after {1000 * (t - c['t']):.0f} ms, "
+                                    f"{c['reports']} reports, lag {1000 * (now - t):.0f} ms\n")
+                elif typ == EV_ABS and code in (ABS_MT_X, ABS_MT_Y) and slot in contacts:
+                    c = contacts[slot]
+                    key = "x" if code == ABS_MT_X else "y"
+                    if c[key] is None:
+                        c[key] = val
+                        if c["x"] is not None and c["y"] is not None:
+                            touch.write(f"{c['t']:.3f} down slot {slot} id {c['id']} at {c['x']},{c['y']}, "
+                                        f"lag {1000 * (now - c['t']):.0f} ms\n")
+                elif typ == EV_KEY and code == BTN_TOUCH:
+                    touch.write(f"{t:.3f} BTN_TOUCH {val}\n")
+                elif typ == EV_SYN and code == 0:
+                    reports += 1
+                    for c in contacts.values():
+                        c["reports"] += 1
+        if mono() < next_t:
+            continue
+        now_t = mono()
+        p, i, s, v = procs(), interrupts(), stat(), vmstat()
+        dt = now_t - prev_t
+        top = []
+        for pid, (comm, ticks, rss, ppid) in p.items():
+            old = prev_p.get(pid)
+            d = ticks - (old[1] if old and old[0] == comm else 0)   # new (or re-exec'd) processes: all their CPU
+            if d > 0:
+                top.append((d, pid, comm, rss, ppid))
+        top.sort(reverse=True)
+        gone = [(pid, prev_p[pid][0]) for pid in prev_p if pid not in p]
+        line = {
+            "time": time.time(), "mono": now_t, "dt": round(dt, 3),
+            "load": read("/proc/loadavg").split()[:4],
+            "cpu": [a - b for a, b in zip(s.get("cpu", []), prev_s.get("cpu", []))],
+            "ctxt": s.get("ctxt", 0) - prev_s.get("ctxt", 0),
+            "forks": s.get("processes", 0) - prev_s.get("processes", 0),
+            "running": s.get("procs_running"), "blocked": s.get("procs_blocked"),
+            "irq": {k: n - prev_i.get(k, 0) for k, n in i.items() if n - prev_i.get(k, 0)},
+            "psi": pressure(), "mem": meminfo(),
+            "vm": {k: n - prev_v.get(k, 0) for k, n in v.items()},
+            "top": [{"pid": pid, "ppid": ppid, "comm": comm, "ticks": d, "rss_kb": rss,
+                     "cmd": cmdline(pid)} for d, pid, comm, rss, ppid in top[:TOP]],
+            "exited": len(gone),
+            "k": counters(),
+            "touch_reports": reports,
+        }
+        samples.write(json.dumps(line) + "\n")
+        prev_p, prev_i, prev_s, prev_v, prev_t = p, i, s, v, now_t
+        next_t = now_t + INTERVAL
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

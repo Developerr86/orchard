@@ -1,0 +1,13 @@
+[Unit]
+Description=J2A measuring boot: CPU, pressure, interrupt, kernel-counter and touch sampler (j2a-debugd)
+DefaultDependencies=no
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+ExecStart=/usr/lib/j2a/j2a-debugd
+Nice=10
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

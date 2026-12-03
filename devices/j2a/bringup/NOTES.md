@@ -532,3 +532,40 @@ Root rewritten from iOS (image 65799a8e…, all 7 ranges verified), kernel 11fc5
     Python CPU per call);
   - no dropbear yet: it needs Orchard's pinned source (dropbear-2026.94.tar.bz2), which is a download.
 - Next: `write-root.sh write` from iOS, then boot. Both only on the user's go.
+
+## 2026-12-03 10:00: measuring boot built (not yet written or booted)
+**Kernel `VARIANT=omarchydbg`** → `kit/build/j2a-omarchydbg-staging.bin` (4c64c143…):
+- Both omarchy kernels now use voluntary preemption and a 250 Hz tick; the kit's config had no preemption at 100 Hz.
+  The plain one is `kit/build/j2a-omarchy-staging.bin` (8b89c389…); `j2a-omarchy-staging.tiled-good.bin` is kept.
+- Debug config: IKCONFIG_PROC, PSI, SCHEDSTATS, TASKSTATS and TASK_DELAY_ACCT, DYNAMIC_DEBUG, event tracing with the
+  wakeup tracer (no function tracer: it would cost every call), LOG_BUF_SHIFT 19.
+- Command line adds `log_buf_len=4M printk.devkmsg=on initcall_debug apple_z2.dyndbg=+p trace_buf_size=4M
+  trace_event=sched:sched_process_exec,sched:sched_process_exit,sched:sched_process_fork`, so every process spawn is in
+  the trace buffer from boot.
+- Linux fork: debugfs counters, a clock read or two per operation:
+  - `ccf9eeb2b`: `dri/N/simpledrm_copy` (updates, rects, pixels, ns, max);
+  - `96aa8bee4`: `apple-h2fmi-ro/` (reads, errors, read_ns, read_max_ns, lock_wait_ns);
+  - `75f5d9468`: `apple-z2/` (irqs, frames, retries, grown, failed, lifted).
+
+**Image** (J2A_DEBUG=1, sha256 **c3414e09…**, 711,986 blocks, the same 7 range starts), `kit/omarchy-build/j2a-debug/`:
+- `j2a-debugd` (one Python process, Nice 10) samples every 3 s into /run/j2a-debug/samples.jsonl:
+  - CPU split, context switches and forks;
+  - PSI, memory, paging and interrupts;
+  - the top 12 processes by CPU;
+  - the kernel counters.
+
+  It also logs every touch down and up with its evdev delivery lag (touch.log), and markers written to
+  `/usr/lib/j2a/mark TEXT`.
+- `j2a-usbnet`: usb0 169.254.77.2/16, and `socat` serving `/usr/lib/j2a/debug-bundle` (read-only tar.gz) on port 7777.
+  The bundle holds:
+  - dmesg, the journal, systemd-analyze (time, blame, critical chain, plot) and failed units;
+  - ps and threads, /proc stats, the kernel config;
+  - the trace buffer, the counters, initcalls sorted by time;
+  - the user runtime logs and Quickshell's logs;
+  - `~tablet/.cache` as a tar, so the next image can carry the QML caches built on the device.
+- The shell runs with `QSG_RENDER_TIMING=1 QSG_INFO=1` and Qt's scene-graph timing and QML disk-cache log categories;
+  labwc runs with `-d` into `$XDG_RUNTIME_DIR/labwc-debug.log`.
+- Mac: `tools/pull-debug.sh [label]` fetches and unpacks into debug/<stamp>/ and runs `tools/debug-summary.py`.
+
+**Run:** `write-root.sh write` from iOS, then `STAGING=build/j2a-omarchydbg-staging.bin scripts/boot-j2a.sh`. Both on
+the user's go.

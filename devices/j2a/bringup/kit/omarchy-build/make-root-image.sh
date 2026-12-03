@@ -11,7 +11,9 @@
 #   - /etc/orchard/j2a-image.json naming what this is.
 # Output: /root.img in the Docker volume omarchy-j2a-stage, its sha256 and the allocated-block map here.
 # Does not talk to the iPad.
+# J2A_DEBUG=1 (the default for now) adds the measuring boot's userspace: see j2a-debug/ and the block below.
 set -euo pipefail
+J2A_DEBUG=${J2A_DEBUG:-1}
 HERE=${0:A:h}; KIT=${HERE:h}
 cd $HERE
 [[ -f public-root/rootfs.tar.zst ]] || { echo "no public-root/rootfs.tar.zst"; exit 1; }
@@ -19,7 +21,7 @@ cd $HERE
 rm -f omarchy-j2a-root.img.sha256 omarchy-j2a-root.map.json
 mkdir -p logs
 docker volume create omarchy-j2a-stage >/dev/null
-docker run --rm -i --platform linux/arm64 \
+docker run --rm -i --platform linux/arm64 -e J2A_DEBUG=$J2A_DEBUG \
   -v omarchy-j2a-stage:/work -v "$HERE/public-root:/inputs:ro" -v "$KIT/build/initramfs/lib/firmware/brcm:/brcm:ro" -v "$KIT/build/initramfs:/initramfs:ro" \
   -v "$HERE:/out" debian:trixie-slim bash -s <<'SH' 2>&1 | tee logs/root-image.log
 set -euo pipefail
@@ -140,12 +142,43 @@ exec /usr/libexec/arch-ipad-auto-brightness "$@"
 p.write_text(s)
 print("patched usr/bin/omarchy-auto-brightness")
 PY
+# --- the measuring boot (J2A_DEBUG=1): logs for finding where the time goes, pulled over the USB cable ---
+#  - j2a-debugd: CPU per process, pressure, memory, interrupts and the kernel's J2A counters every 3 s, every touch
+#    down/up with its delivery lag, and markers (/usr/lib/j2a/mark TEXT), in /run/j2a-debug;
+#  - j2a-usbnet: 169.254.77.2 on usb0 and /usr/lib/j2a/debug-bundle (a read-only tar.gz of every log) on port 7777;
+#  - the shell with Qt's scene-graph timings and QML disk-cache messages; labwc with -d into its own log.
+if [[ $J2A_DEBUG == 1 ]]; then
+  install -m 0755 /out/j2a-debug/j2a-debugd /out/j2a-debug/debug-bundle /out/j2a-debug/mark $S/usr/lib/j2a/
+  install -m 0644 /out/j2a-debug/j2a-debugd.service /out/j2a-debug/j2a-usbnet.service $S/usr/lib/systemd/system/
+  ln -sf /usr/lib/systemd/system/j2a-debugd.service $S/etc/systemd/system/multi-user.target.wants/j2a-debugd.service
+  ln -sf /usr/lib/systemd/system/j2a-usbnet.service $S/etc/systemd/system/multi-user.target.wants/j2a-usbnet.service
+  python3 - "$S" <<'DBG'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def patch(rel, a, b):
+    p = root / rel
+    s = p.read_text()
+    assert s.count(a) == 1, (rel, s.count(a), a[:60])
+    p.write_text(s.replace(a, b))
+    print("debug: patched", rel)
+patch("usr/share/omarchy/default/labwc/autostart",
+      'qs -p "$OMARCHY_PATH/shell/shell.qml" > "$XDG_RUNTIME_DIR/omarchy-shell.log" 2>&1 &',
+      "QSG_RENDER_TIMING=1 QSG_INFO=1 QT_LOGGING_RULES='qt.scenegraph.time.*=true;qt.scenegraph.general=true;"
+      "qt.qml.diskcache=true' \\\n  "
+      'qs -p "$OMARCHY_PATH/shell/shell.qml" > "$XDG_RUNTIME_DIR/omarchy-shell.log" 2>&1 &')
+patch("usr/libexec/arch-ipad-login-session",
+      "  /usr/bin/labwc -m || true",
+      '  /usr/bin/labwc -m -d 2>"$XDG_RUNTIME_DIR/labwc-debug.log" || true')
+DBG
+fi
 install -d -m 0755 $S/etc/orchard
-cat > $S/etc/orchard/j2a-image.json <<'EOF'
-{"board": "j2a", "kind": "experimental bring-up root, hand-built (not orchard build)",
+cat > $S/etc/orchard/j2a-image.json <<EOF
+{"board": "j2a", "kind": "experimental bring-up root, hand-built (not orchard build)", "debug": $J2A_DEBUG,
  "root": "/dev/applesftl0p3 read-only + tmpfs overlay (initramfs j2a.root=)",
- "source": "omarchy-a base + release/public_root.build, armv7h", "date": "2026-12-02"}
+ "source": "omarchy-a base + release/public_root.build, armv7h", "date": "$(date -u +%F)"}
 EOF
+python3 -c "import json; json.load(open('$S/etc/orchard/j2a-image.json'))"
 echo "stage: $(du -sh --apparent-size $S | cut -f1) apparent, $(find $S -xdev | wc -l) entries"
 # --- the filesystem, as orchard's boot/root-image recipe makes it ---
 cat > /work/mke2fs.conf <<'EOF'

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Timestamp a note into the J2A debug logs: /usr/lib/j2a/mark opened the app drawer
+printf '%s\n' "$*" > /run/j2a-debug/mark

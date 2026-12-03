@@ -21,6 +21,16 @@ VOL=orchard-linux-armv7          # case-sensitive tree, outside macOS's filesyst
 VARIANT=${VARIANT:-}
 NAME=j2a${VARIANT:+-$VARIANT}
 EXTRA_CFG=""; EXTRA_SYMS=""
+OMARCHY_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"
+# Desktop latency, both omarchy kernels: voluntary preemption and a 250 Hz tick (the kit's config is a server's
+# no preemption at 100 Hz, so a woken input thread could wait out kernel work in 10 ms steps).
+LATENCY_CFG=$'# CONFIG_PREEMPT_NONE is not set\nCONFIG_PREEMPT_VOLUNTARY=y\n# CONFIG_HZ_100 is not set\nCONFIG_HZ_250=y'
+# omarchydbg, the measuring boot: the config readable at /proc/config.gz, pressure stall information, scheduler and
+# delay accounting, tracepoints (no function tracer: it would cost every call) and the wakeup-latency tracer,
+# dynamic debug and a larger log; on the command line, initcall timings, the Z2's debug messages and process
+# exec/exit/fork events recorded in the trace buffer from boot.
+DEBUG_CFG=$'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\nCONFIG_PSI=y\nCONFIG_SCHEDSTATS=y\nCONFIG_TASKSTATS=y\nCONFIG_TASK_DELAY_ACCT=y\nCONFIG_DYNAMIC_DEBUG=y\nCONFIG_ENABLE_DEFAULT_TRACERS=y\nCONFIG_SCHED_TRACER=y\nCONFIG_LOG_BUF_SHIFT=19'
+DEBUG_CMDLINE="log_buf_len=4M printk.devkmsg=on initcall_debug apple_z2.dyndbg=+p trace_buf_size=4M trace_event=sched:sched_process_exec,sched:sched_process_exit,sched:sched_process_fork"
 case $VARIANT in
   '') ;;
   nandsftl) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
@@ -31,10 +41,18 @@ case $VARIANT in
   # nandsftl, with every -EBADMSG of apple-sftl-core.c logging its line (applied for this build only, then reverted).
   sftltrace) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL" ;;
-  omarchy) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"\nCONFIG_CMDLINE_EXTEND=y'
+  omarchy|omarchydbg) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE_EXTEND=y'$'\n'"$LATENCY_CFG"
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_DRM_SIMPLEDRM CONFIG_DRM_FBDEV_EMULATION CONFIG_MEMCG CONFIG_CMDLINE_EXTEND CONFIG_OVERLAY_FS CONFIG_EXT4_FS" ;;
-  *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace or omarchy)"; exit 1 ;;
+  *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace, omarchy or omarchydbg)"; exit 1 ;;
 esac
+CMDLINE_WANT=""
+case $VARIANT in
+  omarchy) CMDLINE_WANT=$OMARCHY_CMDLINE ;;
+  omarchydbg) CMDLINE_WANT="$OMARCHY_CMDLINE $DEBUG_CMDLINE"
+              EXTRA_CFG+=$'\n'"$DEBUG_CFG"
+              EXTRA_SYMS+=" CONFIG_IKCONFIG_PROC CONFIG_PSI CONFIG_SCHEDSTATS CONFIG_TASK_DELAY_ACCT CONFIG_DYNAMIC_DEBUG CONFIG_SCHED_TRACER" ;;
+esac
+[[ -n $CMDLINE_WANT ]] && { EXTRA_CFG+=$'\n'"CONFIG_CMDLINE=\"$CMDLINE_WANT\""; EXTRA_SYMS+=" CONFIG_PREEMPT_VOLUNTARY CONFIG_HZ_250"; }
 [[ -d build/initramfs ]] || { echo "no build/initramfs"; exit 1; }
 [[ -f build/j1-boot.bin ]] || { echo "no build/j1-boot.bin"; exit 1; }
 
@@ -61,7 +79,7 @@ docker run --rm -e REF=$REF -e REPO=$REPO -e UIDGID=$(id -u):$(id -g) -v $VOL:/s
   echo "tree $(git rev-parse HEAD) $(git log -1 --format=%s)"
   chown -R "$UIDGID" /src'
 echo "==> compile $REF (log: build/logs/kernel.log)"
-docker run --rm -i -u $(id -u):$(id -g) -e HOME=/tmp -e NAME=$NAME -e EXTRA_SYMS="$EXTRA_SYMS" -v "$ROOT:/work" -v $VOL:/src -w /work j1-kit-build \
+docker run --rm -i -u $(id -u):$(id -g) -e HOME=/tmp -e NAME=$NAME -e EXTRA_SYMS="$EXTRA_SYMS" -e CMDLINE_WANT="$CMDLINE_WANT" -v "$ROOT:/work" -v $VOL:/src -w /work j1-kit-build \
   bash -s > build/logs/kernel.log 2>&1 <<'SH' || { tail -40 build/logs/kernel.log; exit 1; }
 set -euo pipefail
 T=/src/linux
@@ -74,7 +92,7 @@ make -C $T -s olddefconfig
 for s in CONFIG_ARCH_APPLE_S5L CONFIG_SERIAL_EARLYCON CONFIG_USB_CDC_COMPOSITE CONFIG_TOUCHSCREEN_APPLE_Z2 CONFIG_BRCMFMAC_USB CONFIG_ARM_APPENDED_DTB CONFIG_PHY_APPLE_S5L_USB CONFIG_USB_DWC2_PERIPHERAL $EXTRA_SYMS; do
   grep -q "^$s=y" $T/.config || { echo "config: $s is not =y"; exit 1; }
 done
-if [ "$NAME" = j2a-nandsftl ] || [ "$NAME" = j2a-omarchy ] || [ "$NAME" = j2a-sftltrace ]; then
+if [ "$NAME" = j2a-nandsftl ] || [ "$NAME" = j2a-omarchy ] || [ "$NAME" = j2a-omarchydbg ] || [ "$NAME" = j2a-sftltrace ]; then
   # MTD on for the read-only lanes only: no Orchard NAND writer, no UBI, no block layer on top.
   for s in CONFIG_MTD_APPLE_H2FMI CONFIG_MTD_UBI CONFIG_MTD_BLOCK CONFIG_MTD_BLOCK_RO CONFIG_MTD_APPLE_SFTL_KUNIT_TEST; do
     grep -q "^$s=[ym]" $T/.config && { echo "config: $s must stay off"; exit 1; }
@@ -83,11 +101,11 @@ else
   grep -q '^CONFIG_MTD=y' $T/.config && { echo 'config: CONFIG_MTD must stay off'; exit 1; }
 fi
 # Report kit-fragment symbols that this tree does not know (they would be silently dropped).
-if [ "$NAME" = j2a-omarchy ]; then
+if [ "$NAME" = j2a-omarchy ] || [ "$NAME" = j2a-omarchydbg ]; then
   grep -q '^CONFIG_FB_SIMPLE=y' $T/.config && { echo 'config: FB_SIMPLE must be off so simpledrm takes the framebuffer'; exit 1; }
   grep -q '^CONFIG_DRM_SIMPLEDRM=y' $T/.config || { echo 'config: DRM_SIMPLEDRM is not =y'; exit 1; }
   # simpledrm turns the scanout itself (the DT's rotation), so fbcon must not turn it again; zoom=2 presents 768x1024
-  grep -q '^CONFIG_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"' $T/.config || { echo 'config: CMDLINE'; exit 1; }
+  grep -qxF "CONFIG_CMDLINE=\"$CMDLINE_WANT\"" $T/.config || { echo 'config: CMDLINE'; exit 1; }
 fi
 grep -oE '^CONFIG_[A-Z0-9_]+=' /work/build/$NAME.config | tr -d = | sort -u | while read s; do
   grep -qE "^($s=|# $s is not set)" $T/.config || echo "note: $s not in tree's Kconfig result"
