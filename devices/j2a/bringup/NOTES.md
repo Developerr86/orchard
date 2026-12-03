@@ -645,3 +645,33 @@ Image b199014d… (storm fixes and home seed), `j2a-omarchydbg-staging.bin` 4c64
   replaced each boot.
 - Built: `j2a-omarchydbg-staging.bin` 282ff0ab…, `j2a-omarchy-staging.bin` 2d48b5a0…, image **61ec0629…** (same
   7 range starts).
+
+## 2026-12-03 13:31–13:43: session 3 (debug/*-session3): buttons work
+Image 61ec0629… (gestures), `j2a-omarchydbg-staging.bin` 282ff0ab…. The Mac lost power mid-session and the
+loose USB connector needed reseating (the gadget came back at 13:42 as cu.usbmodem1303).
+- **Buttons:** gpio-keys and gpio-keys-switch registered. Every press arrived: Home 2, Hold 2, Volume Up 10,
+  Volume Down 13, Side Switch 156 interrupts (contact bounce; 50 ms debounce). Home opens the overview and Power
+  darkens then relights (the lock fails without a PIN), as designed. Volume and the side switch have nothing to act
+  on yet (no audio device).
+- **Load (11 min, light use):** idle 71 % (sessions 1/2: 42 %/58 %); both cores > 80 % in 12 % of samples (35 %,
+  26 %). By CPU since boot: qs 77 s, systemd 54 s (mostly the 51 s userspace start), wireplumber 18 s (no audio
+  hardware), omarchy-powerd 17.5 s, j2a-debugd 17 s, `busctl monitor` (logind signals) 12.8 s, omarchy-mute-switch
+  7.8 s.
+- systemd-analyze 1 min 25 s, as before. The user saw the desktop sooner: no first-login work with the home seed.
+- `orchard-usb-network` fails on every reconnect (status 203/EXEC: busybox udhcpd is not in the image).
+  j2a-usbnet's link-local address already serves the cable.
+
+## 2026-12-03 14:00: production build (not yet written or booted)
+- **Kernel** `kit/build/j2a-omarchy-staging.bin` (2d48b5a0…): buttons, voluntary preemption with a 250 Hz tick, zoom 2,
+  the touch recovery and the debugfs counters (cheap); no debug config or debug command line.
+- **Image** `J2A_DEBUG=0` sha256 **e0c6b6a6…** (same 7 range starts). Everything from the measuring boots apart from
+  the measuring, plus `kit/omarchy-build/j2a-base/` in every image:
+  - `j2a-usbnet` (oneshot): 169.254.77.2 on usb0 for SSH over the cable. It is no longer debug-only, and socat's
+    bundle port is gone: pull-debug.sh uses SSH;
+  - `j2a-usb-indicator`: a notify-send when the UDC state (`/sys/class/udc/*/state`) enters or leaves `configured`.
+    It loops on bash builtins, with no process per check. Tried live: the sample notification showed;
+  - masked: orchard-usb-network (busybox udhcpd is absent; it failed on every reconnect), and for the user
+    pipewire.service/.socket, pipewire-pulse.service/.socket and wireplumber.service (no audio driver yet).
+- Left alone: omarchy-powerd's `busctl monitor` of logind (about 2 % of a core). powerd follows sleep through it.
+- The debug image (`J2A_DEBUG=1`, the default) adds j2a-debugd, debug-bundle and mark, and the Qt and labwc debug
+  logging.

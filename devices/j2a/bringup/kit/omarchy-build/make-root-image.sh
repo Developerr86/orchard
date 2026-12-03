@@ -151,11 +151,6 @@ exec /usr/libexec/arch-ipad-auto-brightness "$@"
 p.write_text(s)
 print("patched usr/bin/omarchy-auto-brightness")
 PY
-# --- the measuring boot (J2A_DEBUG=1): logs for finding where the time goes, pulled over the USB cable ---
-#  - j2a-debugd: CPU per process, pressure, memory, interrupts and the kernel's J2A counters every 3 s, every touch
-#    down/up with its delivery lag, and markers (/usr/lib/j2a/mark TEXT), in /run/j2a-debug;
-#  - j2a-usbnet: 169.254.77.2 on usb0 and /usr/lib/j2a/debug-bundle (a read-only tar.gz of every log) on port 7777;
-#  - the shell with Qt's scene-graph timings and QML disk-cache messages; labwc with -d into its own log.
 # Process storms measured on the debug boot (2026-12-03, 9,899 execs in 17.5 min; see the case's debug/ session1):
 #  - plugins/panels/power/Status.qml ran omarchy-battery-status (0.54 s each) every second, from each instance:
 #    2,701 runs. Linux has no battery driver on this board (no /sys/class/power_supply): once a minute.
@@ -250,11 +245,31 @@ patch("usr/bin/omarchy-bottom-swipe", "\nexec omarchy-keyboard show\n",
 patch("usr/bin/omarchy-home-button", "\nexec omarchy-shell omarchy.dock apps\n",
       "\n# J2A: Home is the overview's (the bottom swipe opens the drawer).\nexec labwc --overview\n")
 GESTURE
+# --- every J2A image (j2a-base/) ---
+#  - j2a-usbnet: 169.254.77.2 on usb0, so the computer on the cable reaches SSH (it takes a 169.254 address itself).
+#    orchard-usb-network is masked: it needs Orchard's busybox udhcpd, absent here, and failed on every reconnect.
+#  - j2a-usb-indicator: a notification when the USB link comes up or drops (a loose connector is otherwise invisible).
+#  - No audio hardware has a driver yet: PipeWire and WirePlumber are masked for the user (wireplumber alone used
+#    18 s of CPU in an 11 min session, 2026-12-03).
+install -m 0755 /out/j2a-base/j2a-usb-indicator $S/usr/lib/j2a/
+install -m 0644 /out/j2a-base/j2a-usbnet.service /out/j2a-base/j2a-usb-indicator.service $S/usr/lib/systemd/system/
+for u in j2a-usbnet j2a-usb-indicator; do
+  ln -sf /usr/lib/systemd/system/$u.service $S/etc/systemd/system/multi-user.target.wants/$u.service
+done
+ln -sf /dev/null $S/etc/systemd/system/orchard-usb-network.service
+install -d -m 0755 $S/etc/systemd/user
+for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service; do
+  ln -sf /dev/null $S/etc/systemd/user/$u
+done
+# --- the measuring boot (J2A_DEBUG=1): logs for finding where the time goes, pulled over SSH on the USB cable ---
+#  - j2a-debugd: CPU per process, pressure, memory, interrupts and the kernel's J2A counters every 5 s, every touch
+#    down/up with its delivery lag, and markers (/usr/lib/j2a/mark TEXT), in /run/j2a-debug;
+#  - /usr/lib/j2a/debug-bundle: a tar.gz of every log on stdout (tools/pull-debug.sh runs it over SSH);
+#  - the shell with Qt's scene-graph timings and QML disk-cache messages; labwc with -d into its own log.
 if [[ $J2A_DEBUG == 1 ]]; then
   install -m 0755 /out/j2a-debug/j2a-debugd /out/j2a-debug/debug-bundle /out/j2a-debug/mark $S/usr/lib/j2a/
-  install -m 0644 /out/j2a-debug/j2a-debugd.service /out/j2a-debug/j2a-usbnet.service $S/usr/lib/systemd/system/
+  install -m 0644 /out/j2a-debug/j2a-debugd.service $S/usr/lib/systemd/system/
   ln -sf /usr/lib/systemd/system/j2a-debugd.service $S/etc/systemd/system/multi-user.target.wants/j2a-debugd.service
-  ln -sf /usr/lib/systemd/system/j2a-usbnet.service $S/etc/systemd/system/multi-user.target.wants/j2a-usbnet.service
   python3 - "$S" <<'DBG'
 import sys
 from pathlib import Path

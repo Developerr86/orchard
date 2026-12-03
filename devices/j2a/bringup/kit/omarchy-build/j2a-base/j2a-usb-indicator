@@ -1,0 +1,21 @@
+#!/bin/bash
+# J2A: a desktop notification when the USB link to a computer comes up or drops (the gadget's UDC state), so a loose
+# connector shows on the tablet. No process per check: bash builtins and a pipe that never delivers as the timer; a
+# notify-send only on a change, and only once the desktop's session bus is there.
+shopt -s nullglob
+udc=(/sys/class/udc/*/state)
+(( ${#udc[@]} )) || exit 0
+exec 3<> <(:)
+prev=
+while :; do
+  st=
+  read -r st < "${udc[0]}" || :
+  [[ $st == configured ]] && now=up || now=down
+  if [[ -n $prev && $now != "$prev" && -S /run/user/1000/bus ]]; then
+    [[ $now == up ]] && msg="Connected to a computer over USB" || msg="USB link to the computer lost"
+    runuser -u tablet -- env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+      notify-send -a USB -t 4000 "$msg" >/dev/null 2>&1 &
+  fi
+  prev=$now
+  read -r -t 1 -u 3 _ || :
+done

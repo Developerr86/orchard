@@ -1,0 +1,13 @@
+[Unit]
+Description=J2A: 169.254.77.2 on the USB cable (SSH from the computer, which takes a 169.254 address itself)
+After=sys-subsystem-net-devices-usb0.device
+BindsTo=sys-subsystem-net-devices-usb0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ip link set usb0 up
+ExecStart=-/usr/bin/ip address add 169.254.77.2/16 dev usb0
+
+[Install]
+WantedBy=multi-user.target

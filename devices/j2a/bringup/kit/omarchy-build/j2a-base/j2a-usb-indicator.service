@@ -1,0 +1,10 @@
+[Unit]
+Description=J2A: notify when the USB link to a computer comes up or drops
+
+[Service]
+ExecStart=/usr/lib/j2a/j2a-usb-indicator
+Nice=10
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
