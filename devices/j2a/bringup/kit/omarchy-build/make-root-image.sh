@@ -23,6 +23,7 @@ mkdir -p logs
 docker volume create omarchy-j2a-stage >/dev/null
 docker run --rm -i --platform linux/arm64 -e J2A_DEBUG=$J2A_DEBUG \
   -v omarchy-j2a-stage:/work -v "$HERE/public-root:/inputs:ro" -v "$KIT/build/initramfs/lib/firmware/brcm:/brcm:ro" -v "$KIT/build/initramfs:/initramfs:ro" \
+  -v "$KIT/build/gpu-modules:/gpumods:ro" \
   -v "$HERE:/out" debian:trixie-slim bash -s <<'SH' 2>&1 | tee logs/root-image.log
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -320,6 +321,32 @@ install -d -m 0755 $S/etc/systemd/user
 for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service; do
   ln -sf /dev/null $S/etc/systemd/user/$u
 done
+#  - The GPU (2026-12-03: the SGX543MP4 runs Apple's iOS 8.4.1 A5 microkernel under apple-sgx; its 2D engine draws):
+#    j2a-gpu loads gpu-sched, drm_dma_helper and apple-sgx from the matching kernel build (kit/build/gpu-modules/
+#    j2a-omarchy, or j2a-omarchydbg for J2A_DEBUG=1) before the desktop, with the firmware from gpu-seed/ (made by the
+#    case's gpu/extract-sgx543.py; Apple's, local to this image). j2a.gpu=0 on the command line skips it.
+#    labwc stays on simpledrm's card0: a client on apple-sgx's card1 makes it refuse to restart its microkernel.
+kmods=/gpumods/j2a-omarchy; [[ $J2A_DEBUG == 1 ]] && kmods=/gpumods/j2a-omarchydbg
+if [[ -s /out/gpu-seed/sgx543.fw && -f $kmods/apple-sgx.ko ]]; then
+  install -d -m 0755 $S/usr/lib/firmware/apple $S/usr/lib/j2a/gpu
+  install -m 0644 /out/gpu-seed/sgx543.fw $S/usr/lib/firmware/apple/sgx543.fw
+  install -m 0644 $kmods/gpu-sched.ko $kmods/drm_dma_helper.ko $kmods/apple-sgx.ko $S/usr/lib/j2a/gpu/
+  install -m 0755 /out/j2a-base/j2a-gpu-load $S/usr/lib/j2a/
+  install -m 0644 /out/j2a-base/j2a-gpu.service $S/usr/lib/systemd/system/
+  ln -sf /usr/lib/systemd/system/j2a-gpu.service $S/etc/systemd/system/multi-user.target.wants/j2a-gpu.service
+  python3 - "$S" <<'GPU'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "usr/libexec/arch-ipad-login-session"
+s = p.read_text()
+a = "export WLR_RENDERER=pixman "
+assert s.count(a) == 1
+p.write_text(s.replace(a, "# J2A: the desktop on simpledrm (card0); apple-sgx's card1 stays free for its microkernel.\n"
+                          "export WLR_DRM_DEVICES=/dev/dri/card0\n" + a))
+print("gpu: labwc pinned to card0")
+GPU
+  echo "gpu: firmware $(sha256sum $S/usr/lib/firmware/apple/sgx543.fw | cut -c1-16), modules from $kmods"
+fi
 # --- the measuring boot (J2A_DEBUG=1): logs for finding where the time goes, pulled over SSH on the USB cable ---
 #  - j2a-debugd: CPU per process, pressure, memory, interrupts and the kernel's J2A counters every 5 s, every touch
 #    down/up with its delivery lag, and markers (/usr/lib/j2a/mark TEXT), in /run/j2a-debug;

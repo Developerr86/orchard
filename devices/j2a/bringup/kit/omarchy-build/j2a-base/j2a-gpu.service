@@ -1,0 +1,14 @@
+[Unit]
+Description=J2A: the GPU (apple-sgx) and its microkernel, before the desktop
+After=local-fs.target systemd-udevd.service
+Before=greetd.service
+ConditionKernelCommandLine=!j2a.gpu=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/j2a/j2a-gpu-load
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

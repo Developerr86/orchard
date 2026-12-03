@@ -41,7 +41,7 @@ case $VARIANT in
   # nandsftl, with every -EBADMSG of apple-sftl-core.c logging its line (applied for this build only, then reverted).
   sftltrace) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL" ;;
-  omarchy|omarchydbg|omarchygpu) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE_EXTEND=y'$'\n'"$LATENCY_CFG"
+  omarchy|omarchydbg|omarchygpu) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE_EXTEND=y'$'\n'"$LATENCY_CFG"$'\nCONFIG_MODULES=y\nCONFIG_DRM_APPLE_SGX=m'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_DRM_SIMPLEDRM CONFIG_DRM_FBDEV_EMULATION CONFIG_MEMCG CONFIG_CMDLINE_EXTEND CONFIG_OVERLAY_FS CONFIG_EXT4_FS" ;;
   *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace, omarchy, omarchydbg or omarchygpu)"; exit 1 ;;
 esac
@@ -51,13 +51,10 @@ case $VARIANT in
   omarchydbg) CMDLINE_WANT="$OMARCHY_CMDLINE $DEBUG_CMDLINE"
               EXTRA_CFG+=$'\n'"$DEBUG_CFG"
               EXTRA_SYMS+=" CONFIG_IKCONFIG_PROC CONFIG_PSI CONFIG_SCHEDSTATS CONFIG_TASK_DELAY_ACCT CONFIG_DYNAMIC_DEBUG CONFIG_SCHED_TRACER" ;;
-  # GPU milestone 1: the measuring kernel plus apple-sgx (power, CORE_ID, initSGX, every core answering, the render
-  # node), without its microkernel: the driver's offsets are the A5's iOS 8.4.1 ones. A module, loaded by hand
-  # (`insmod apple-sgx.ko autoboot=0`) once Linux is up: built in it would probe before the USB gadget, and a hang
-  # there would leave no serial console.
+  # (omarchygpu was GPU milestone 1's kernel; every omarchy kernel now has apple-sgx as modules: see below.)
   omarchygpu) CMDLINE_WANT="$OMARCHY_CMDLINE $DEBUG_CMDLINE"
-              EXTRA_CFG+=$'\n'"$DEBUG_CFG"$'\nCONFIG_MODULES=y\nCONFIG_DRM_APPLE_SGX=m'
-              EXTRA_SYMS+=" CONFIG_IKCONFIG_PROC CONFIG_PSI CONFIG_DYNAMIC_DEBUG CONFIG_S5L8940X_PMGR_CLK" ;;
+              EXTRA_CFG+=$'\n'"$DEBUG_CFG"
+              EXTRA_SYMS+=" CONFIG_IKCONFIG_PROC CONFIG_PSI CONFIG_DYNAMIC_DEBUG" ;;
 esac
 [[ -n $CMDLINE_WANT ]] && { EXTRA_CFG+=$'\n'"CONFIG_CMDLINE=\"$CMDLINE_WANT\""; EXTRA_SYMS+=" CONFIG_PREEMPT_VOLUNTARY CONFIG_HZ_250"; }
 [[ -d build/initramfs ]] || { echo "no build/initramfs"; exit 1; }
@@ -129,17 +126,20 @@ fi
 make -C $T -j"$(nproc)" zImage apple/s5l8945x-j2a.dtb
 cp $T/arch/arm/boot/zImage /work/build/zImage
 cp $T/arch/arm/boot/dts/apple/s5l8945x-j2a.dtb /work/build/s5l8945x-j2a.dtb
-if [ "$NAME" = j2a-omarchygpu ]; then
+# The GPU, apple-sgx, as modules in every omarchy kernel: the root image's j2a-gpu service loads them once the USB
+# console is up (built in, apple-sgx would probe before the gadget). build/gpu-modules/<name>/ pairs them with this
+# kernel.
+case $NAME in j2a-omarchy|j2a-omarchydbg|j2a-omarchygpu)
   grep -q '^CONFIG_DRM_APPLE_SGX=m' $T/.config || { echo 'config: DRM_APPLE_SGX is not =m'; exit 1; }
   # Only the GPU's modules (multi_v7's other =m modules are not wanted): apple-sgx and the helpers it selected as =m.
   kos=drivers/gpu/drm/apple-sgx/apple-sgx.ko
   grep -q '^CONFIG_DRM_SCHED=m' $T/.config && kos="drivers/gpu/drm/scheduler/gpu-sched.ko $kos"
   grep -q '^CONFIG_DRM_GEM_DMA_HELPER=m' $T/.config && kos="drivers/gpu/drm/drm_dma_helper.ko $kos"
   make -C $T -j"$(nproc)" $kos
-  rm -rf /work/build/gpu-modules && mkdir -p /work/build/gpu-modules
-  for k in $kos; do cp $T/$k /work/build/gpu-modules/; done
-  ls -l /work/build/gpu-modules
-fi
+  rm -rf /work/build/gpu-modules/$NAME && mkdir -p /work/build/gpu-modules/$NAME
+  for k in $kos; do cp $T/$k /work/build/gpu-modules/$NAME/; done
+  ls -l /work/build/gpu-modules/$NAME ;;
+esac
 arm-linux-gnueabihf-gcc --version | head -1
 SH
 DTB=build/s5l8945x-j2a.dtb

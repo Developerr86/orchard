@@ -1,0 +1,19 @@
+#!/bin/bash
+# J2A: the GPU. Loads apple-sgx (gpu-sched, drm_dma_helper, apple-sgx, built with this image's kernel) once the USB
+# console is up, and waits for its microkernel (Apple's iOS 8.4.1 A5 microkernel, /usr/lib/firmware/apple/sgx543.fw).
+# j2a.gpu=0 on the kernel command line leaves the GPU off. The desktop stays on simpledrm (labwc: WLR_DRM_DEVICES).
+set -u
+grep -qw 'j2a.gpu=0' /proc/cmdline && { echo "j2a.gpu=0: the GPU stays off"; exit 0; }
+[[ -f /usr/lib/firmware/apple/sgx543.fw ]] || { echo "no apple/sgx543.fw: the GPU stays off"; exit 0; }
+dir=/usr/lib/j2a/gpu
+for m in gpu-sched drm_dma_helper apple-sgx; do
+  grep -q "^${m//-/_} " /proc/modules && continue
+  insmod "$dir/$m.ko" || { echo "insmod $m failed"; exit 1; }
+done
+for _ in $(seq 1 100); do
+  if dmesg | grep -q 'microkernel is up'; then echo "SGX microkernel up"; exit 0; fi
+  if dmesg | grep -q 'microkernel did not start'; then echo "SGX microkernel did not start"; exit 1; fi
+  sleep 0.2
+done
+echo "SGX microkernel: no answer in 20 s"
+exit 1

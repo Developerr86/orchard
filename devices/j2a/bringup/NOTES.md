@@ -790,3 +790,20 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
 - **Seen on the panel (user):** a red square at the **bottom-left** of the upright screen, with a smaller yellow one
   inside it (bench's last 64x64 fill). Scanout (0,0) is upright (0, 2047), the bottom-left corner, as rotation 90
   says (scanout (x, y) holds upright (y, 2047 - x)). A 2D-engine copy for simpledrm has to turn the same way.
+
+## 2026-12-03 17:15: GPU-at-boot build (step 1; not yet written or booted)
+- Every omarchy kernel now has `CONFIG_DRM_APPLE_SGX=m`; the modules go to `kit/build/gpu-modules/<name>/`. Production
+  `j2a-omarchy-staging.bin` is **a14a27fa…**, debug `j2a-omarchydbg-staging.bin` ac4e4e5f….
+- **Image c375c1ce…** (J2A_DEBUG=0, same 7 range starts):
+  - `/usr/lib/firmware/apple/sgx543.fw` (5f929f35…, from gpu-seed/, local only);
+  - `/usr/lib/j2a/gpu/*.ko`, which must match the kernel booted;
+  - `j2a-gpu.service` (Before=greetd, `ConditionKernelCommandLine=!j2a.gpu=0`) running `/usr/lib/j2a/j2a-gpu-load`:
+    insmod gpu-sched, drm_dma_helper and apple-sgx (autoboot on), then wait up to 20 s for "microkernel is up";
+  - `WLR_DRM_DEVICES=/dev/dri/card0` in arch-ipad-login-session;
+  - the app-drawer fix (one icon scan per session, guards kept 5 min).
+- **Step 2, found in apple_sgx_kms.c:** the driver's card1 already shows a KMS framebuffer through the 2D engine,
+  copying damaged rectangles turned by the plane's rotation (M41) and scaled. Its mode is the raw scanout (2048x1536)
+  and wlroots leaves plane rotation alone. Plan: card1 presents the upright mode (rotation from the
+  simple-framebuffer node) at zoom 2 (768x1024), the copy applies the turn and the scale, and labwc moves to card1.
+  - Open questions: dumb buffers are write-combined on the CPU side, so pixman reads during blending may be slow
+    (measure); fbcon on simpledrm still draws into the same memory.
