@@ -862,3 +862,20 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
 Written and verified. Boot 1 min 9.7 s (kernel 21.4 s + userspace 48.3 s), no failed units. j2a-gpu inactive (no
 j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (built-in gauge): Charging 69 %,
 3.953 V, +0.162 A, 29.6 °C. **Backlight 819/2047** (the seeded 40 %).
+
+## 2026-12-03 23:27: image eef82060… and kernel d7624d44… booted
+Written and verified. Boot 1 min 9.7 s (kernel 21.4 s + userspace 48.3 s), no failed units. j2a-gpu inactive (no
+j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (built-in gauge): Charging 69 %,
+3.953 V, +0.162 A, 29.6 °C. **Backlight 819/2047** (the seeded 40 %).
+
+## 2026-12-03 23:45: Wi-Fi joins and reaches the internet; the password prompt fix
+- **Settings' Wi-Fi password field lost focus as the user typed:** the keyboard closed and focus went to Settings'
+  search. Cause: our WifiPage rows rebuild (the 10 s signal refresh, a settled scan). PasswordRow is inside its
+  network's row in the Repeater, so a new list destroys the field. Fix: refreshRows() does nothing while askingSsid
+  is set, and runs once when it clears. Tried live, then put in make-root-image.sh.
+- **Joined the user's phone hotspot from Settings:**
+  - nmcli: wlan0 connected; 10.200.57.254/24 by DHCP; 2452 MHz (channel 9), −38 dBm, 65 Mbit/s rx and tx
+    (BCM4330, HT20 single stream);
+  - DNS resolves (A and AAAA), and `curl https://example.com` → 200;
+  - ping 1.1.1.1 lost 2 of 3 (159 ms): the hotspot's ICMP throttling or brcmfmac power save; not checked.
+  - Credentials are in NetworkManager's RAM overlay only (lost at power-off).

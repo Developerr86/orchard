@@ -275,7 +275,11 @@ rep("""  readonly property var rows: {
   onRowsKeyChanged: rowsSettle.restart()
   Timer { id: rowsSettle; interval: 2000; onTriggered: page.refreshRows() }
   Timer { interval: 10000; running: page.visible; repeat: true; onTriggered: page.refreshRows() }
+  // Never under a password prompt: it is inside its network's row, which a new list rebuilds, taking the
+  // field, its text and the keyboard's focus with it (2026-12-03). The list catches up when the prompt closes.
+  onAskingSsidChanged: if (page.askingSsid === "") page.refreshRows()
   function refreshRows() {
+    if (page.askingSsid !== "") return
     var next = page.computeRows()
     if (JSON.stringify(next) !== JSON.stringify(page.rows)) page.rows = next
   }
