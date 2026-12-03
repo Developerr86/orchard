@@ -879,3 +879,25 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
   - DNS resolves (A and AAAA), and `curl https://example.com` → 200;
   - ping 1.1.1.1 lost 2 of 3 (159 ms): the hotspot's ICMP throttling or brcmfmac power save; not checked.
   - Credentials are in NetworkManager's RAM overlay only (lost at power-off).
+
+## 2026-12-04 00:20–00:50: the L2 cache was off; now on (reset latencies)
+- **The CPU runs at 1.0 GHz** (pmccntr measured against the 24 MHz counter at boot); NEON and VFPv3 are on.
+- **The 1 MB L2 was off:** PL310 CTRL 0, AUX 0x02070000, both latencies 0x777, prefetch off (read from Linux). The J1
+  tree had no `arm,pl310-cache` node; the P105's says iBoot leaves it off and Linux ran without it until 2026-09-27.
+  bench/membench.c (static, kit toolchain), L2 off: latency 64 KiB-1 MiB 81-164 ns, memcpy 335-340 MB/s.
+- Linux fork `ac1edee66` `ARM: dts: apple: j1: Switch on the L2 cache`: the P105's node (PL310 + CIF 0x3fd00000;
+  mach-apple writes CIF+0x1020=1 and +0x1120=0x80000100) with the J1/J2A ADT values (tag and data 0x110 as
+  <2 2 1>, aux 0x72100000, power 0x2).
+  - **First boot:** "L2C-310 cache controller enabled, 16 ways, 1024 kB", and the NAND bring-up read fine (status
+    0x40). But the **SFTL failed with -74 (EBADMSG)** and /init fell back after 120 s. h2fmi-ro moves data by PIO
+    (readl of FMI_DATA), so there was no DMA coherency problem: the <2 2 1> RAM latency corrupts reads on the A5X.
+- `627403bfe` `ARM: dts: apple: j1: L2 at the reset latencies for now`: <8 8 8> (iBoot's 0x777).
+  Kernel bd8eb226…:
+  - SFTL loaded at 11.6 s (before 15-16 s); root mounted; boot **45.4 s** (kernel 14.7 s + userspace 30.7 s), down
+    from 1 min 9.7 s;
+  - membench, L2 on: latency 64 KiB 26.1 ns, 256 KiB 45.6, 512 KiB 49.7, 1 MiB 73.4 (2.2-3.1× faster); memcpy
+    256 KiB 465 MB/s (+39 %);
+  - the 8 MiB memcpy (272 MB/s) and the compute loop (2.24 s against 2.04 s) were measured 20 s after boot, during
+    qs's startup.
+- **Next:** find the fastest safe latency between <2 2 1> and <8 8 8> (the SFTL's checks catch corruption); try the
+  ADT's prefetch-features 0x30000000 (data and instruction prefetch); bench on an idle system.
