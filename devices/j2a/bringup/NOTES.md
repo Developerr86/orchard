@@ -911,3 +911,21 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
 - **The user:** sharper; "still pretty responsive, a tad bit choppy than the previous boot (zoom 2 with L2), but still
   miles faster and responsive than the last time it was on" native (without L2). It boots and reaches home much
   faster, launches apps in about a second, and is responsive to touch.
+
+## 2026-12-04 14:30–15:10: prefetch, a GPU slip, Home as on iOS, Power without a PIN
+- **L2 prefetch:** Linux fork `c8f9cab9e` `ARM: dts: apple: j1: Prefetch into the L2` (`prefetch-data`/`prefetch-instr`;
+  this tree reads them without the `arm,` prefix). Boot log "L2C-310 ID prefetch enabled, offset 1 lines";
+  PREFETCH_CTRL 0x30000000, AUX 0x36470000; SFTL loaded; boot 51.7 s. membench (idle, native, L2 on), no prefetch
+  against prefetch: latencies equal; memcpy 8 MiB 299 → 285 MB/s, 256 KiB 864 → 745 MB/s. No measurable gain.
+- `J2A_ZOOM` now defaults to 1 (native). Production kernel 4ca825a0… (native, L2 <8 8 8>, prefetch).
+- **GPU:** the user asked to try GPU rendering. There is none to try (no SGX userspace driver), only the 2D-engine copy.
+  Baseline before anything: GPU off, idle, +0.321 A (charging), 29.3 °C. The user then said not to turn it on.
+  The stopped command had already run the insmods (my error). apple_sgx was unloaded cleanly, because no client had
+  opened card1, and GFX_SYS and GFX read 0x300 again.
+- **Home, as on iOS** (the user's choice): one press puts the app drawer away and minimizes every window, through new
+  shell IPC `shell minimizeAllWindows` (AppLibrary.minimizeAllToplevels sets each Quickshell Toplevel.minimized), with
+  a centre open still only closing it; two presses give the overview. Tried live; in make-root-image.sh (HOMEIOS).
+- **Power** relit the screen with "Unable to lock, the screen stays on": powerd darkens only after a successful lock,
+  and there is no /etc/pam.d/omarchy-lock-password (no installer ran). powerd now treats no PIN as nothing to lock.
+  There is no system suspend (/sys/power/state empty, logind CanSuspend "na"), so the screen stays dark until Power or
+  Home. The user: "power button works now, screen stays dark". In make-root-image.sh (NOLOCK).

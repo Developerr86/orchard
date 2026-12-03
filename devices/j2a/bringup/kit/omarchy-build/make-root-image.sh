@@ -246,6 +246,78 @@ patch("usr/bin/omarchy-bottom-swipe", "\nexec omarchy-keyboard show\n",
 patch("usr/bin/omarchy-home-button", "\nexec omarchy-shell omarchy.dock apps\n",
       "\n# J2A: Home is the overview's (the bottom swipe opens the drawer).\nexec labwc --overview\n")
 GESTURE
+# Home as on iOS (the user's choice, 2026-12-04, tried live): one press goes home (the app drawer put away and
+# every window minimized, through a new shell IPC call, shell minimizeAllWindows), two presses the overview.
+python3 - "$S" <<'HOMEIOS'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+
+def patch(rel, a, b):
+    p = root / rel
+    s = p.read_text()
+    assert s.count(a) == 1, (rel, s.count(a), a[:60])
+    p.write_text(s.replace(a, b))
+    print("home: patched", rel)
+
+
+patch("usr/share/omarchy/shell/services/AppLibrary.qml",
+      "  function toplevelCount() {\n",
+      "  // J2A: Home's single press (omarchy-home-button), as iOS's Home: every window out of the way.\n"
+      "  function minimizeAllToplevels() {\n"
+      "    var windows = ToplevelManager.toplevels.values\n"
+      "    for (var i = 0; i < windows.length; i++) windows[i].minimized = true\n"
+      "  }\n\n"
+      "  function toplevelCount() {\n")
+patch("usr/share/omarchy/shell/shell.qml",
+      "    function windowCount(): string {\n",
+      "    // J2A: Home goes home, as on iOS: every window minimized (an app comes back from the drawer or the overview).\n"
+      "    function minimizeAllWindows(): string {\n"
+      "      shell.appLibrary.minimizeAllToplevels()\n"
+      "      return \"ok\"\n"
+      "    }\n\n"
+      "    function windowCount(): string {\n")
+p = root / "usr/bin/omarchy-home-button"
+while p.is_symlink():
+    import os
+    t = Path(os.readlink(p))
+    p = root / t.relative_to("/") if t.is_absolute() else p.parent / t
+s = p.read_text()
+tails = ["\n# J2A: Home is the overview's (the bottom swipe opens the drawer).\nexec labwc --overview\n",
+         "\nexec labwc --overview\n", "\nexec omarchy-shell omarchy.dock apps\n"]
+for a in tails:
+    if s.endswith(a):
+        s = s[: -len(a)] + (
+            "\n# J2A, as iOS's Home: one press goes home (the app drawer put away, every window minimized),\n"
+            "# two presses the overview (above).\n"
+            "omarchy-shell omarchy.dock closeApps >/dev/null 2>&1 &\n"
+            "OMARCHY_SHELL_IPC_TIMEOUT=10s exec omarchy-shell shell minimizeAllWindows >/dev/null 2>&1\n")
+        break
+else:
+    raise SystemExit("omarchy-home-button: unexpected ending")
+p.write_text(s)
+print("home: patched", p.relative_to(root))
+HOMEIOS
+# Power: omarchy-powerd darkens only after a successful lock, and with no lock PIN (no installer ran, so no
+# /etc/pam.d/omarchy-lock-password) every lock failed and the screen relit ("Unable to lock"). With nothing to lock,
+# go dark as an iPad without a passcode does. (No system suspend here: /sys/power/state is empty, CanSuspend "na",
+# so the screen stays dark until Power or Home.)
+python3 - "$S" <<'NOLOCK'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "usr/libexec/omarchy-powerd"
+s = p.read_text()
+a = "                    locked = user is None or self.lock_session(user)\n"
+assert s.count(a) == 1
+s = s.replace(a, "                    # J2A: no lock PIN was ever set up (no installer ran): with nothing to lock, going dark\n"
+                 "                    # is what an iPad without a passcode does, rather than relighting on a failed lock.\n"
+                 "                    locked = (user is None or not Path(\"/etc/pam.d/omarchy-lock-password\").exists()\n"
+                 "                              or self.lock_session(user))\n")
+p.write_text(s)
+print("nolock: patched usr/libexec/omarchy-powerd")
+NOLOCK
 # Settings' Wi-Fi page rebuilt all its rows on every signal reading (a core with 17 networks in range, 2026-12-03,
 # tried live: about 10 % of a core on average after): rebuild on a settled change of the network list or state, and
 # refresh the signals every 10 s.
