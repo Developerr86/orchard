@@ -284,6 +284,26 @@ rep("  Component.onCompleted: scan(true)\n", "  Component.onCompleted: { scan(tr
 p.write_text(s)
 print("patched", p.relative_to(root))
 WIFIPAGE
+# The app drawer took about 9 s to open (2026-12-03): each open rescanned every icon theme (iconIndexScan, `find`)
+# and re-ran the menu guards. On a read-only root nothing is installed during a session: one icon scan per session,
+# and guard answers kept 5 min (toggle ticks in the drawer's Actions may lag that long). Tried live: about 3 s.
+python3 - "$S" <<'DRAWER'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+p = root / "usr/share/omarchy/shell/services/AppLibrary.qml"; s = p.read_text()
+a = "  function refreshIcons() {\n    if (iconIndexScan.running) root.iconRescanQueued = true\n"
+assert s.count(a) == 1
+p.write_text(s.replace(a, "  // J2A: a read-only root installs nothing during a session; one icon scan is enough.\n"
+                          "  property bool iconsScannedOnce: false\n  function refreshIcons() {\n"
+                          "    if (root.iconsScannedOnce) return\n    root.iconsScannedOnce = true\n"
+                          "    if (iconIndexScan.running) root.iconRescanQueued = true\n"))
+p = root / "usr/share/omarchy/shell/plugins/menu/Menu.qml"; s = p.read_text()
+a = "Date.now() - cached.at < 60000"
+assert s.count(a) == 1
+p.write_text(s.replace(a, "Date.now() - cached.at < 300000"))
+print("drawer: patched AppLibrary.qml, Menu.qml")
+DRAWER
 # --- every J2A image (j2a-base/) ---
 #  - j2a-usbnet: 169.254.77.2 on usb0, so the computer on the cable reaches SSH (it takes a 169.254 address itself).
 #    orchard-usb-network is masked: it needs Orchard's busybox udhcpd, absent here, and failed on every reconnect.

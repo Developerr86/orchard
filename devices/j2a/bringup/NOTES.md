@@ -694,3 +694,40 @@ active; debugd, orchard-usb-network, pipewire and wireplumber inactive. The user
     Over 90 s on the page: about 10 % of a core on average (bursts to 30 % during a scan cycle). Open in 4-16 s.
   - **Left:** an in-place ListModel instead of a rebuilt Repeater would remove the scan bursts.
 - Image **a852b8d2…** (production plus the Wi-Fi page fix), same 7 range starts.
+
+## 2026-12-03 15:40–16:20: production image a852b8d2…, the app drawer, and GPU reconnaissance
+Boot **1 min 5 s** (kernel 19.9 s + userspace 45.4 s). Settings opens in about 2 s (user).
+- **App drawer about 9-10 s** ("always been like this"). `omarchy-shell omarchy.dock openApps` took 9.0 s.
+  Launcher.open():
+  - ran AppLibrary.refreshIcons(), which starts iconIndexScan (`find` over the icon themes) on every open;
+  - re-ran the menu guards (hw checks, default browser, dns, pacman-conf, ...);
+  - ran readlink and omarchy-toggle-enabled.
+
+  Live fix: one icon scan per session (read-only root), guard cache 5 min. Three opens took 2.8, 3.3 and 3.2 s.
+  The fix is in make-root-image.sh (not yet in an image).
+
+**GPU (the user wants to start the driver).** Gathered read-only:
+- **ADT /arm-io/sgx** (13G37):
+  - reg `0x5100000 0x18000` (six 16 KiB banks: 0 broadcast and write-only, 1 master, 2 + n core n), interrupt 49;
+  - compatible `gpu,s5l8945x` / `gpu,s5l8940x`; clock-gates and power-gates 0x5e, clock-ids 0x129;
+  - opengl-standard 0x200 and sgx-duty-*/sgx-max-power (DVFS hints).
+
+  Same window and interrupt as the A5's.
+- **ADT /arm-io/pmgr device-clocks** (124 × 44 bytes): GFX_SYS-CLK is index 9 and GFX-CLK index 10, as on the A5. GFX
+  (id 0x5e) has parents 0x1f/0x20/0x25 and the address 0x5140000.
+- **Live (/dev/mem, read-only):** PS[9] GFX_SYS 0x3f101024 = 0x300 and PS[10] GFX 0x3f101028 = 0x300 (off; FMI0 in
+  use reads 0x2ff). The GPU is off under Linux.
+- **The kernel tree's drivers/gpu/drm/apple-sgx** (DRM_APPLE_SGX, 4,900 lines; A5 SGX543MP2, from iOS 8.4.1 12H321
+  IMGSGX543.kext):
+  - power-on through the two PMGR gates, iOS's initSGX, then a check that the master and each core answer
+    (core count from CORE_ID, so MP4-aware);
+  - Apple's microkernel from `/lib/firmware/apple/sgx543.fw`, which Orchard's recipe extracts from the 12H321
+    kernelcache (the device's active one, or the IPSW's) and checks by hash;
+  - an experimental render node (uapi/drm/apple_sgx_drm.h; GEM in one GPU address space, TA/3D through the
+    microkernel CCB);
+  - KMS on the boot framebuffer through the 2D engine (it expects the A5's CLCD); fbcon on the 2D engine;
+  - debugfs tools; parameters autoboot, irq, clock_mode, fbcon_gpu.
+- **Userspace:** the Mesa driver for SGX is "being written" (uapi comment). It is not in OrchardLinux/mesa
+  (branches main, a12-asahi-*); the image's Mesa 26.3.1 has Rogue `powervr` only.
+  docs/research/p105-gpu.md and p105-mesa.md are cited but not public. OrchardLinux/gpu covers A7+.
+  OrchardLinux/linux has an `a6x-bindings` branch (A6X: SGX554MP4).
