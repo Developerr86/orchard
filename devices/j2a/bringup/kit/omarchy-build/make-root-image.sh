@@ -219,6 +219,37 @@ if [[ -s /out/home-seed/home.tgz ]]; then
   chown -R 1000:1000 $S/home/tablet/.cache $S/home/tablet/.local $S/home/tablet/.config
   echo "home seed: $(tar -tzf /out/home-seed/home.tgz | wc -l) entries into /home/tablet"
 fi
+# Gestures (the user's choice, 2026-12-03, tried live first): one gesture, one result.
+#  - A swipe up from the bottom edge, of any length, opens the app drawer. The overview no longer follows it (in the
+#    measuring boot labwc's long-swipe hand-over never reached the drawer: 81 swipes, no far command).
+#  - Home opens the overview (it opened the drawer; twice opened the overview).
+#  - The drawer's shell call waits up to 10 s for a busy shell instead of 2 s.
+python3 - "$S" <<'GESTURE'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def real(rel):
+    p = root / rel
+    while p.is_symlink():
+        t = Path(os.readlink(p))
+        p = root / t.relative_to("/") if t.is_absolute() else p.parent / t
+    return p
+def patch(rel, a, b, need=True):
+    p = real(rel)
+    if not p.exists() and not need:
+        return
+    s = p.read_text()
+    assert s.count(a) == 1, (rel, s.count(a), a[:60])
+    p.write_text(s.replace(a, b))
+    print("gesture: patched", rel)
+for rc in ("usr/share/omarchy/config/labwc/rc.xml", "usr/share/omarchy/labwc-rc.xml", "home/tablet/.config/labwc/rc.xml"):
+    patch(rc, 'bottomSwipeOverview="yes"', 'bottomSwipeOverview="no"', need=False)
+patch("usr/bin/omarchy-bottom-swipe", "\nexec omarchy-keyboard show\n",
+      "\n# J2A: the bottom swipe is the app drawer's; the keyboard opens for text fields by itself.\n"
+      "OMARCHY_SHELL_IPC_TIMEOUT=10s exec omarchy-shell omarchy.dock openApps\n")
+patch("usr/bin/omarchy-home-button", "\nexec omarchy-shell omarchy.dock apps\n",
+      "\n# J2A: Home is the overview's (the bottom swipe opens the drawer).\nexec labwc --overview\n")
+GESTURE
 if [[ $J2A_DEBUG == 1 ]]; then
   install -m 0755 /out/j2a-debug/j2a-debugd /out/j2a-debug/debug-bundle /out/j2a-debug/mark $S/usr/lib/j2a/
   install -m 0644 /out/j2a-debug/j2a-debugd.service /out/j2a-debug/j2a-usbnet.service $S/usr/lib/systemd/system/

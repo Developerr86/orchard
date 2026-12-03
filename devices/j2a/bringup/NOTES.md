@@ -606,3 +606,42 @@ cable works (`root@169.254.77.2`, bring-up key); socat's bundle port returned no
 - home seed (home-seed/home.tgz, local): this session's ~tablet/.cache, .local/state (theme and migration markers)
   and .config, so a boot is no longer a first login;
 - j2a-debugd samples every 5 s and tells processes apart by start time; pull-debug.sh uses SSH.
+
+## 2026-12-03 12:28–13:10: measuring boot, session 2 (debug/*-session2), then buttons and gestures
+Image b199014d… (storm fixes and home seed), `j2a-omarchydbg-staging.bin` 4c64c143…. Boot 1 min 25 s
+(sftl_init 16.5 s this time).
+
+| | session 1 | session 2 |
+|---|---|---|
+| idle CPU | 42 % | **58 %** |
+| program starts/s | 12.2 | **4.3** |
+| samples with both cores > 80 % | 35 % | 26 % |
+| touch delivery, median / 90th | 15 ms / 5.2 s | **2 ms / 0.5 s** |
+
+- qs is now the main cost: 354 s over 1,203 s of uptime (about 32 % of a core averaged). Others: systemd 46 s,
+  j2a-debugd 34 s, labwc 32 s, omarchy-powerd 18 s, arch-ipad-auto-brightness (a Python daemon) 15 s,
+  `busctl monitor` 13 s.
+- simpledrm: 0.8 updates/s, nearly full-screen at 96 ms each (7.3 % of a core). NAND: 47 reads/s.
+- **App drawer:** 81 bottom swipes gave 162 omarchy-overview-changed runs (open and close) and **no
+  bottomSwipeFarCommand** (labwc never decided "far").
+  - OrchardLinux/packages labwc 0013-bottom-swipe-overview.patch: far = travel ≥ 0.29 × output height, but a
+    drag counts as a fast flick until it has run 90 ms slower than 0.6 px/ms.
+  - **The user's choice:** a bottom swipe of any length opens the drawer; Home opens the overview.
+    - `bottomSwipeOverview="no"` in the three rc.xml copies;
+    - omarchy-bottom-swipe ends `OMARCHY_SHELL_IPC_TIMEOUT=10s exec omarchy-shell omarchy.dock openApps`;
+    - omarchy-home-button ends `exec labwc --overview`.
+
+    Tried live first: "the swipe opens the app drawer every time".
+  - The plain swipe (0002): start in the bottom 20 px, then at least 40 px up within 700 ms, mostly vertical.
+- **Buttons:** none reached Linux (the touchscreen was the only input device). Linux fork `59cc455a1`
+  `ARM: dts: apple: j1: Add the buttons`: gpio-keys from the ADT /buttons node:
+  - Home 36 (KEY_HOMEPAGE), Hold 37 (KEY_POWER), Volume Up 56, Volume Down 50, all active low;
+  - the side switch on 3 (KEY_MUTE, a switch).
+
+  The ADT's pin port << 8 | bit gives GPIO port * 8 + bit, which the node's interrupt list confirms.
+  - **Power:** omarchy-powerd darkens and locks. There is no lock PIN (no installer ran), so the lock fails and the
+    screen comes back.
+- dropbear makes a new host key every boot (`-R` on the RAM overlay), so the Mac's known_hosts_j2a_linux entry is
+  replaced each boot.
+- Built: `j2a-omarchydbg-staging.bin` 282ff0ab…, `j2a-omarchy-staging.bin` 2d48b5a0…, image **61ec0629…** (same
+  7 range starts).
