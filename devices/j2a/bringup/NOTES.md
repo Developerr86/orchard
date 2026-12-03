@@ -569,3 +569,40 @@ Root rewritten from iOS (image 65799a8e…, all 7 ranges verified), kernel 11fc5
 
 **Run:** `write-root.sh write` from iOS, then `STAGING=build/j2a-omarchydbg-staging.bin scripts/boot-j2a.sh`. Both on
 the user's go.
+
+## 2026-12-03 11:25–11:50: measuring boot, session 1 (debug/20261203-114256-session1)
+Boot of `j2a-omarchydbg-staging.bin` with image 2ead1ace… (debug + dropbear). 1 min 20 s (kernel 28.9 s incl.
+initcall_debug, userspace 51.6 s). Half-size presentation visible (console about 2× larger, faster). SSH over the
+cable works (`root@169.254.77.2`, bring-up key); socat's bundle port returned nothing, SSH pulls it (7.4 MB, 93 s).
+- **CPU:** both cores over 80 % busy in 111 of 321 samples; PSI cpu some mean 33 %, max 98 %.
+  - Long-lived processes used about 300 of the roughly 1,240 busy core-seconds: qs 178 s, j2a-debugd 45 s,
+    systemd 41 s, labwc 25 s. Short-lived processes used the rest: 9,899 execs in 17.5 min.
+  - **qs → omarchy-battery-status 2,701 times** (plugins/panels/power/Status.qml, Timer 1000 ms; 0.54 s per run;
+    no power_supply on this board).
+  - **Menu.qml's guard batch** (`bash -lc`, per menu/launcher reload) brings omarchy-toggle-enabled (294),
+    omarchy-hw-x86 (147), omarchy-hyprland-toggle-enabled, a Dell XPS touchpad match, xdg-settings and jq.
+  - The autostart's udiskie watcher ran 450 × `sleep 2`. First-login theme work ran again:
+    vipsthumbnail 36 s, render-labwc-buttons.py 24 s.
+  - (The sampler's kworker totals were wrong: it re-counted a kworker whenever its comm changed. threads.txt shows
+    17 s or less each.)
+- **Fine:**
+  - touch: 2,464 frames, 1 failed read, 0 forced lifts. evdev delivery had a median of 15 ms, with seconds only
+    when the CPU was saturated (the reader runs at nice 10);
+  - simpledrm: 0.6 updates/s, nearly full-screen (710 kpx of 786 kpx) at 100 ms each, 5.8 % of a core;
+  - NAND: 62 page reads/s at 0.8 ms;
+  - no memory pressure, no swap.
+- **Boot:** sftl_init 11.6 s (initcall); udev-trigger 17.2 s, dev-applesftl0p3 15.1 s, NetworkManager 11.5 s,
+  udisks2 6.5 s, tmpfiles-clean 5.8 s.
+- **App drawer:** long bottom swipes only opened the overview. labwc 0.20.2 (97f28877) has no threshold option. Retest
+  after the storm fixes; if it still fails, read its overview/swipe code.
+- **QML disk cache:** Quickshell loads most files as `qs:@/qs/...`, which Qt's disk cache refuses ("File has to be a
+  local file"), so the shell recompiles them every start (about 47 s of CPU for a restart).
+
+**Fixes, image b199014d… (built), tested live in RAM first** (no QML errors; battery-status down from about 78 to
+2 runs per 30 s):
+- Status.qml interval 60 s;
+- Menu.qml keeps each guard script's answers for 60 s;
+- autostart without the udiskie watcher; udisks2 and systemd-tmpfiles-clean.timer masked;
+- home seed (home-seed/home.tgz, local): this session's ~tablet/.cache, .local/state (theme and migration markers)
+  and .config, so a boot is no longer a first login;
+- j2a-debugd samples every 5 s and tells processes apart by start time; pull-debug.sh uses SSH.

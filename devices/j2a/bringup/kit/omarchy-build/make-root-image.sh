@@ -156,6 +156,69 @@ PY
 #    down/up with its delivery lag, and markers (/usr/lib/j2a/mark TEXT), in /run/j2a-debug;
 #  - j2a-usbnet: 169.254.77.2 on usb0 and /usr/lib/j2a/debug-bundle (a read-only tar.gz of every log) on port 7777;
 #  - the shell with Qt's scene-graph timings and QML disk-cache messages; labwc with -d into its own log.
+# Process storms measured on the debug boot (2026-12-03, 9,899 execs in 17.5 min; see the case's debug/ session1):
+#  - plugins/panels/power/Status.qml ran omarchy-battery-status (0.54 s each) every second, from each instance:
+#    2,701 runs. Linux has no battery driver on this board (no /sys/class/power_supply): once a minute.
+#  - plugins/menu/Menu.qml evaluates every item's when:/checked: guard in one `bash -lc` per menu (re)load; each load
+#    ran the login profile and dozens of checks (omarchy-hw-x86, toggles, a Dell XPS touchpad match, the default
+#    browser). Keep the results for 60 s per guard script.
+#  - the autostart's udiskie watcher (`sleep 2` forever) and udisks2 (6.5 s of boot): this board has no USB storage.
+#  - systemd-tmpfiles-clean (5.8 s): nothing on a RAM overlay lives long enough to need it.
+python3 - "$S" <<'STORM'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def patch(rel, pairs):
+    p = root / rel
+    s = p.read_text()
+    for a, b in pairs:
+        assert s.count(a) == 1, (rel, s.count(a), a[:60])
+        s = s.replace(a, b)
+    p.write_text(s)
+    print("storm: patched", rel)
+patch("usr/share/omarchy/shell/plugins/panels/power/Status.qml", [(
+    "  Timer {\n    interval: 1000\n    running: true\n    repeat: true\n    triggeredOnStart: true\n    onTriggered: root.refresh()",
+    "  Timer {\n    // J2A: no battery driver; each run is a 0.5 s script on this CPU.\n"
+    "    interval: 60000\n    running: true\n    repeat: true\n    triggeredOnStart: true\n    onTriggered: root.refresh()")])
+patch("usr/share/omarchy/shell/plugins/menu/Menu.qml", [
+    ("  property bool guardsPending: false\n",
+     "  property bool guardsPending: false\n"
+     "  // J2A: a guard batch costs dozens of processes on a 1 GHz Cortex-A9; reuse its answers for 60 s.\n"
+     "  property var guardCache: ({})\n"),
+    ("    guardProc.collected = \"\"\n    guardProc.command = [\"bash\", \"-lc\", script]\n",
+     "    var cached = root.guardCache[script]\n"
+     "    if (cached && Date.now() - cached.at < 60000) {\n"
+     "      root.whenResults = cached.when\n"
+     "      root.checkedResults = cached.checked\n"
+     "      root.disabledResults = cached.disabled\n"
+     "      if (root.opened) root.rebuildDisplay()\n"
+     "      return\n"
+     "    }\n"
+     "    guardProc.script = script\n"
+     "    guardProc.collected = \"\"\n    guardProc.command = [\"bash\", \"-lc\", script]\n"),
+    ("    id: guardProc\n    property string collected: \"\"\n",
+     "    id: guardProc\n    property string collected: \"\"\n    property string script: \"\"\n"),
+    ("      root.disabledResults = nextDisabled\n      if (root.opened) root.rebuildDisplay()\n",
+     "      root.disabledResults = nextDisabled\n"
+     "      root.guardCache[guardProc.script] = { at: Date.now(), when: nextWhen, checked: nextChecked, disabled: nextDisabled }\n"
+     "      if (root.opened) root.rebuildDisplay()\n"),
+])
+patch("usr/share/omarchy/default/labwc/autostart", [(
+    'for _usb_hub in /sys/bus/usb/devices/usb*; do\n  if [ -e "$_usb_hub" ]; then',
+    '# J2A: no USB storage (usb1 is the Wi-Fi chip\'s HSIC port); no udiskie and no `sleep 2` watcher.\n'
+    'for _usb_hub in /sys/bus/usb/devices/usb*; do\n  if false && [ -e "$_usb_hub" ]; then')])
+STORM
+ln -sf /dev/null $S/etc/systemd/system/udisks2.service
+ln -sf /dev/null $S/etc/systemd/system/systemd-tmpfiles-clean.timer
+# The desktop's first-login output, taken from a booted session (home-seed/home.tgz: ~tablet/.cache with the compiled
+# QML and the theme thumbnails, .local/state/omarchy with the applied theme and the migration markers, .config): on a
+# RAM overlay every boot was a first login, about a minute of CPU. Local to this image.
+if [[ -s /out/home-seed/home.tgz ]]; then
+  test -d $S/home/tablet
+  tar -xzf /out/home-seed/home.tgz -C $S/home/tablet --numeric-owner -p
+  chown -R 1000:1000 $S/home/tablet/.cache $S/home/tablet/.local $S/home/tablet/.config
+  echo "home seed: $(tar -tzf /out/home-seed/home.tgz | wc -l) entries into /home/tablet"
+fi
 if [[ $J2A_DEBUG == 1 ]]; then
   install -m 0755 /out/j2a-debug/j2a-debugd /out/j2a-debug/debug-bundle /out/j2a-debug/mark $S/usr/lib/j2a/
   install -m 0644 /out/j2a-debug/j2a-debugd.service /out/j2a-debug/j2a-usbnet.service $S/usr/lib/systemd/system/
