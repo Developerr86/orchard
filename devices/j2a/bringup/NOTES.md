@@ -787,7 +787,6 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
   the MP4 with the driver's 4-core setup.
 - **2D engine:** `fill 0 0 256 256 0xffff0000` done; `bench 50` gave **50 fills of 64x64 in 30.9 ms (617 us each)**.
   IRQ 49 stayed off (the driver polls; irq=1 not tried). Registers after the boot: gpu/m2-sgx-ukernel-20261203.txt.
-- **Seen on the panel (user):** a red square at the **bottom-right** of the upright screen, with a smaller yellow one
-  in its own bottom-right corner (bench's last 64x64 fill). Scanout (0,0) is the upright bottom-right corner, as
-  rotation 90 says (scanout (2047 - y, x) holds upright (x, y)). A 2D-engine copy for simpledrm has to turn the same
-  way.
+- **Seen on the panel (user):** a red square at the **bottom-left** of the upright screen, with a smaller yellow one
+  inside it (bench's last 64x64 fill). Scanout (0,0) is upright (0, 2047), the bottom-left corner, as rotation 90
+  says (scanout (x, y) holds upright (y, 2047 - x)). A 2D-engine copy for simpledrm has to turn the same way.
