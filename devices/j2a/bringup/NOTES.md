@@ -731,3 +731,22 @@ Boot **1 min 5 s** (kernel 19.9 s + userspace 45.4 s). Settings opens in about 2
   (branches main, a12-asahi-*); the image's Mesa 26.3.1 has Rogue `powervr` only.
   docs/research/p105-gpu.md and p105-mesa.md are cited but not public. OrchardLinux/gpu covers A7+.
   OrchardLinux/linux has an `a6x-bindings` branch (A6X: SGX554MP4).
+
+## 2026-12-03 16:05: GPU milestone 1 built (power and identity; not yet booted)
+- Linux fork:
+  - `0c3666868` `ARM: dts: apple: j2a: Add the SGX543MP4`: gfx_sys_ps 0xf101024 and gfx_ps 0xf101028 (the J1 tree's
+    rule PMGR + 0x1000 + index * 4, indices 9 and 10); `apple,s5l8940x-sgx` at 0x5100000/0x18000, IRQ 49, those two
+    clocks, apple,brn-31195 (conservative, as on the P105);
+  - `ad5bf9ccd` `drm/apple-sgx: Build as a module`: registered_fb is not exported, so the fbcon hook works only when
+    built in. A module lets J2A load it by hand: built in, it would probe before the USB gadget, and a hang would leave
+    no serial (Orchard: USB serial always comes up).
+- `VARIANT=omarchygpu` → `kit/build/j2a-omarchygpu-staging.bin` (760deb21…): the measuring kernel with
+  `CONFIG_DRM_APPLE_SGX=m`. `kit/build/gpu-modules/`: gpu-sched.ko, drm_dma_helper.ko and apple-sgx.ko
+  (depends drm_dma_helper,gpu-sched; vermagic 6.12.0 SMP mod_unload ARMv7 p2v8).
+- The image on the iPad (a852b8d2…) is unchanged: no write needed.
+- **Plan:** boot it, then over SSH `insmod gpu-sched.ko; insmod drm_dma_helper.ko; insmod apple-sgx.ko autoboot=0`.
+  Expect `SGX543MP4 rev x.y.z, 4 core(s) up`; then read debugfs apple-sgx/regs.
+  - **Failure modes:** a CORE_ID that is not 0x0119, or a wrong core count (power or clock); a core whose CORE_ID
+    differs (initSGX's clock gating); a hang (bus: the gates' order or an extra parent such as 0x25). A hang costs
+    a reboot.
+  - **Not tried:** the microkernel (autoboot), which needs J2A firmware offsets.
