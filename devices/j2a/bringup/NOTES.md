@@ -901,3 +901,13 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
     qs's startup.
 - **Next:** find the fastest safe latency between <2 2 1> and <8 8 8> (the SFTL's checks catch corruption); try the
   ADT's prefetch-features 0x30000000 (data and instruction prefetch); bench on an idle system.
+
+## 2026-12-04 01:00: native resolution with the L2 on
+- `kit/scripts/build-kernel-j2a.sh` takes `J2A_ZOOM=1|2` (default 2). Kernels: native `j2a-omarchy-staging.bin`
+  6103a08b… (`simpledrm.zoom=1`); half-size bd8eb226… is kept as `j2a-omarchy-staging.zoom2-L2.bin`. boot-j2a.sh only
+  accepts a file whose name is in its SHA256SUMS: boot the build under its own name.
+- Native: "presenting 1536x2048 (zoom 1)"; Omarchy chose scale 2 itself. Boot **51.4 s** (14.989 s + 36.370 s), against
+  45.4 s at zoom 2. No failed units.
+- **The user:** sharper; "still pretty responsive, a tad bit choppy than the previous boot (zoom 2 with L2), but still
+  miles faster and responsive than the last time it was on" native (without L2). It boots and reaches home much
+  faster, launches apps in about a second, and is responsive to touch.

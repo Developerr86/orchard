@@ -21,7 +21,10 @@ VOL=orchard-linux-armv7          # case-sensitive tree, outside macOS's filesyst
 VARIANT=${VARIANT:-}
 NAME=j2a${VARIANT:+-$VARIANT}
 EXTRA_CFG=""; EXTRA_SYMS=""
-OMARCHY_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=2"
+# J2A_ZOOM=1 builds a native-resolution kernel (1536x2048, Omarchy then scale 2); the default presents 768x1024.
+J2A_ZOOM=${J2A_ZOOM:-2}
+[[ $J2A_ZOOM == 1 || $J2A_ZOOM == 2 ]] || { echo "J2A_ZOOM must be 1 or 2"; exit 1; }
+OMARCHY_CMDLINE="j2a.root=/dev/applesftl0p3 fbcon=rotate:0 simpledrm.zoom=$J2A_ZOOM"
 # Desktop latency, both omarchy kernels: voluntary preemption and a 250 Hz tick (the kit's config is a server's
 # no preemption at 100 Hz, so a woken input thread could wait out kernel work in 10 ms steps).
 LATENCY_CFG=$'# CONFIG_PREEMPT_NONE is not set\nCONFIG_PREEMPT_VOLUNTARY=y\n# CONFIG_HZ_100 is not set\nCONFIG_HZ_250=y'
