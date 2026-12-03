@@ -835,3 +835,30 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
 - **Built: kernel d7624d44…** (CONFIG_BATTERY_APPLE_HDQ=y) and **image eef82060…**:
   - brightness seeded 819;
   - j2a-gpu only with `j2a.gpu=1` (or run /usr/lib/j2a/j2a-gpu-load by hand); labwc on card0.
+
+## 2026-12-03 18:45: what the iPad mini 4 (J96) GPU desktop teaches (OrchardLinux/orchard devices/j96, OrchardLinux/gpu a8)
+- **J96:** "gpu_desktop = working: PowerVR Apple A8 via Zink on simpledrm". The display is still simpledrm (a CPU copy);
+  the GPU renders, through Mesa's imagination Vulkan driver (kernel powervr, Rogue GX6450) with GL on Zink, chosen by
+  arch-ipad-login-session when a powervr render node and powervr_mesa_icd.json exist. **Not usable on the SGX543:**
+  Series5XT has no Vulkan driver and no public GLES Mesa driver (Orchard's p105-mesa is unpublished).
+- **GPU-PLAN.md M8:** "Even on the A10, Labwc on the GPU was slower than pixman: about 3× the CPU, about 240 MB more
+  memory, scroll p99 26 ms against 19 ms." This agrees with our step 2: the gain is in app and toolkit rendering, not
+  compositing or copying.
+- **a8/n102/POWER.md, GPU idle:**
+  - firmware parking between jobs (CONTROL +0x28);
+  - a host idle timer (40 ms, then 5 ms);
+  - **runtime PM autosuspend after 1000 ms, which stops the firmware and powers PS_GFX off**;
+  - the lowest performance state by default;
+  - global automatic clock gating set by the driver.
+
+  This is the model for apple-sgx, which keeps clock_mode=1 (always on) with no idle power-off: use clock_mode=2,
+  the microkernel's POWER commands (1 off, 2 idle, 3 resume) and runtime PM that turns GFX/GFX_SYS off.
+- **POWER.md, the USB charge grant:** the iPod drained on a Mac under GPU load because the host's Apple vendor grant
+  (1000 mA extra) reached nothing. The fix sends dwc2's vbus_draw to the PMU input limit, with iOS's ramp and a
+  5-40 °C / 3.2-4.35 V window. On J2A the kit's charge-up sets PMU 0x3e to about 1 A blind. Worth checking whether
+  the Mac grants more than 500 mA without the vendor request (at 40 % backlight we charge +0.23-0.30 A).
+
+## 2026-12-03 23:27: image eef82060… and kernel d7624d44… booted
+Written and verified. Boot 1 min 9.7 s (kernel 21.4 s + userspace 48.3 s), no failed units. j2a-gpu inactive (no
+j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (built-in gauge): Charging 69 %,
+3.953 V, +0.162 A, 29.6 °C. **Backlight 819/2047** (the seeded 40 %).
