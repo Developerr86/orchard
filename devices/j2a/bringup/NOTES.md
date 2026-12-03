@@ -750,3 +750,19 @@ Boot **1 min 5 s** (kernel 19.9 s + userspace 45.4 s). Settings opens in about 2
     differs (initSGX's clock gating); a hang (bus: the gates' order or an extra parent such as 0x25). A hang costs
     a reboot.
   - **Not tried:** the microkernel (autoboot), which needs J2A firmware offsets.
+
+## 2026-12-03 16:15–16:25: GPU milestone 1 passed: the SGX543MP4 powers on and all 4 cores answer
+Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). After boot, over SSH:
+`insmod gpu-sched.ko; insmod drm_dma_helper.ko; insmod apple-sgx.ko autoboot=0`.
+- `apple-sgx 35100000.gpu: SGX543MP4 rev 1.2.2, 4 core(s) up, clocks on`; probe 10.7 ms. `[drm] Initialized
+  apple_sgx 0.1.0 … on minor 1`; render node at GPU 0x80800000-0xf0000000, code base 0x9a000000.
+- It also took the screen for KMS from the simple-framebuffer node ("2048x1536 at 0xbdb00000, through the 2D engine"):
+  card1 and renderD128 appeared beside simpledrm's card0. labwc and qs were unaffected (wlroots stayed on card0).
+- It asked for apple/sgx543.fw anyway and reported `microkernel: failed (-2)` cleanly: no firmware.
+- **PMGR:** GFX_SYS and GFX went 0x300 → 0x1ff.
+- **Registers** (gpu/m1-sgx-regs-20261203.txt):
+  - MASTER_CORE 3, CLKGATESTATUS 0xf/0x1f, MASTER_CORE_ID and every core's CORE_ID 0x01194401, revision 0x00010202;
+  - each core: CLKGATECTL 0x10055555, CLKGATESTATUS 0x00fbbfff, BIF_FAULT 0;
+  - SLC bypass 0x04001e40 (BRN 31195's 0x1e40 included).
+- **IRQ 49** requested and off: 0 handled. The driver's interrupt summary prints only cores 0-1 (an MP2 leftover).
+- **So** the A5's power-on, initSGX and multicore bring-up work unchanged on the A5X. Next: the microkernel.
