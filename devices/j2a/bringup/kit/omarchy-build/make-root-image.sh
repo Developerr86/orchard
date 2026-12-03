@@ -56,6 +56,15 @@ WantedBy=multi-user.target
 EOF
 install -d -m 0755 $S/etc/systemd/system/multi-user.target.wants
 ln -sf /usr/lib/systemd/system/j2a-touch.service $S/etc/systemd/system/multi-user.target.wants/j2a-touch.service
+# SSH: orchard-ssh.service runs /usr/bin/dropbear (-s: no passwords), which public_root.build adds only with Orchard's
+# tools bundle. dropbear/bin is Orchard's pinned release (2026.94, sha256 e098034a…) built static on musl armv7 with
+# password and PAM logins compiled out; dropbear/authorized_keys is the bring-up key (local to this image).
+if [[ -x /out/dropbear/bin/dropbear && -s /out/dropbear/authorized_keys ]]; then
+  install -m 0755 /out/dropbear/bin/dropbear /out/dropbear/bin/dropbearkey $S/usr/bin/
+  install -d -m 0700 $S/root/.ssh
+  install -m 0600 /out/dropbear/authorized_keys $S/root/.ssh/authorized_keys
+  echo "dropbear installed, $(wc -l < /out/dropbear/authorized_keys) authorized key(s) for root"
+fi
 install -d -m 0755 $S/etc/systemd/system/serial-getty@ttyGS0.service.d
 cat > $S/etc/systemd/system/serial-getty@ttyGS0.service.d/10-j2a-autologin.conf <<'EOF'
 # J2A bring-up: root on the USB serial console without a password. Only the USB cable reaches ttyGS0,
