@@ -245,6 +245,45 @@ patch("usr/bin/omarchy-bottom-swipe", "\nexec omarchy-keyboard show\n",
 patch("usr/bin/omarchy-home-button", "\nexec omarchy-shell omarchy.dock apps\n",
       "\n# J2A: Home is the overview's (the bottom swipe opens the drawer).\nexec labwc --overview\n")
 GESTURE
+# Settings' Wi-Fi page rebuilt all its rows on every signal reading (a core with 17 networks in range, 2026-12-03,
+# tried live: about 10 % of a core on average after): rebuild on a settled change of the network list or state, and
+# refresh the signals every 10 s.
+python3 - "$S" <<'WIFIPAGE'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+p = root / "usr/share/omarchy/shell/settings/WifiPage.qml"
+s = p.read_text()
+
+
+def rep(a, b):
+    global s
+    assert s.count(a) == 1, (s.count(a), a[:60])
+    s = s.replace(a, b)
+
+
+rep("""  readonly property var rows: {
+    var nets = []""", """  // J2A: as a binding over every network, `rows` was rebuilt, and with it every row of the page, on each signal
+  // reading: 17 networks in range kept a 1 GHz Cortex-A9 core busy (2026-12-03). Rebuild when a network
+  // appears, goes or changes state (Model.wifiStateKey leaves the signal out) once a scan settles, and refresh
+  // the signals every 10 s.
+  property var rows: []
+  readonly property string rowsKey: NetModel.wifiStateKey(status.wifiNetworkObjects || [])
+  // A scan reports networks one by one: rebuild once things settle.
+  onRowsKeyChanged: rowsSettle.restart()
+  Timer { id: rowsSettle; interval: 2000; onTriggered: page.refreshRows() }
+  Timer { interval: 10000; running: page.visible; repeat: true; onTriggered: page.refreshRows() }
+  function refreshRows() {
+    var next = page.computeRows()
+    if (JSON.stringify(next) !== JSON.stringify(page.rows)) page.rows = next
+  }
+  function computeRows() {
+    var nets = []""")
+rep("  Component.onCompleted: scan(true)\n", "  Component.onCompleted: { scan(true); page.refreshRows() }\n")
+p.write_text(s)
+print("patched", p.relative_to(root))
+WIFIPAGE
 # --- every J2A image (j2a-base/) ---
 #  - j2a-usbnet: 169.254.77.2 on usb0, so the computer on the cable reaches SSH (it takes a 169.254 address itself).
 #    orchard-usb-network is masked: it needs Orchard's busybox udhcpd, absent here, and failed on every reconnect.

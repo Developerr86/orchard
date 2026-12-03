@@ -675,3 +675,22 @@ loose USB connector needed reseating (the gadget came back at 13:42 as cu.usbmod
 - Left alone: omarchy-powerd's `busctl monitor` of logind (about 2 % of a core). powerd follows sleep through it.
 - The debug image (`J2A_DEBUG=1`, the default) adds j2a-debugd, debug-bundle and mark, and the Qt and labwc debug
   logging.
+
+## 2026-12-03 14:38–15:30: production boot, and the Settings Wi-Fi page
+Image e0c6b6a6… (J2A_DEBUG=0) and kernel `j2a-omarchy-staging.bin` 2d48b5a0…: **1 min 10 s** (kernel 21.9 s +
+userspace 47.9 s; the debug boots took 1 min 25 s). No failed units. usbnet, the USB indicator, touch and ssh were
+active; debugd, orchard-usb-network, pipewire and wireplumber inactive. The user: "a little bit faster".
+- **Settings took about 40 s to open, then 81 s.** Measured: no processes spawned; qs at 94-99 % of a core with no
+  screen updates. A fresh shell idles at about 0.5 %, and one notification does not change that (the USB indicator
+  is cleared). With PipeWire started live there was no change.
+  - **By page:** About about 1 %; **Wi-Fi 45-96 % for as long as it shows.**
+  - **Cause:** settings/WifiPage.qml's `rows` was a binding over every network, with signal in percent, and
+    rebuilt the Repeater's groups and rows on every reading (17 networks in range).
+  - **Fix**, tried live:
+    - `rows` is a plain property, rebuilt 2 s after Model.wifiStateKey (which leaves the signal out) settles;
+    - the signals refresh every 10 s;
+    - a rebuild happens only when the JSON differs.
+
+    Over 90 s on the page: about 10 % of a core on average (bursts to 30 % during a scan cycle). Open in 4-16 s.
+  - **Left:** an in-place ListModel instead of a rebuilt Repeater would remove the scan bursts.
+- Image **a852b8d2…** (production plus the Wi-Fi page fix), same 7 range starts.
