@@ -766,3 +766,24 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
   - SLC bypass 0x04001e40 (BRN 31195's 0x1e40 included).
 - **IRQ 49** requested and off: 0 handled. The driver's interrupt summary prints only cores 0-1 (an MP2 leftover).
 - **So** the A5's power-on, initSGX and multicore bring-up work unchanged on the A5X. Next: the microkernel.
+
+## 2026-12-03 16:30–17:00: GPU milestone 2: Apple's microkernel runs on the SGX543MP4, and the 2D engine draws
+- **Firmware:** `gpu/extract-sgx543.py`. The tool:
+  1. takes iPad2,5 8.4.1 12H321's `kernelcache.release.p105` from Apple's IPSW by byte range (Orchard's remote_ipsw:
+     about 9.6 MB of traffic; the user approved the download);
+  2. decrypts it with fwkeydb's IMG3 key (keys/p105-12H321.json) through Orchard's legacy_images (a 16.3 MB Mach-O);
+  3. reads `com.apple.driver.IMGSGX543` (load 0x80bf1000; __data 0x80c02a20 +0x16094, __const 0x80c008cc +0x730)
+     and writes the 64-byte SGX543FW header, then __data and __const.
+
+  sha256 **5f929f35…**, equal to the pin of Orchard's `sgx543-from-kernelcache@1`. gpu/fw/ is local only (Apple
+  data).
+- **EBUSY at first:** labwc (through seatd) had opened apple-sgx's card1 at hotplug, and apple_sgx_drm_busy refuses a
+  boot while a client is open.
+  - Fix, live: `export WLR_DRM_DEVICES=/dev/dri/card0` in arch-ipad-login-session.
+  - Restarting the session needs `systemctl stop greetd`, ending labwc, removing **/run/greetd.run** (greetd runs the
+    initial session once per boot) and starting greetd again.
+- `echo 1 > debugfs apple-sgx/boot`: "2D engine: framebuffer 2048x1536 … at GPU 0x90000000", "starting the
+  microkernel: code at GPU 0x80000000", **"microkernel is up: host[0] 0x00000001"**. The A5's MP2 microkernel boots on
+  the MP4 with the driver's 4-core setup.
+- **2D engine:** `fill 0 0 256 256 0xffff0000` done; `bench 50` gave **50 fills of 64x64 in 30.9 ms (617 us each)**.
+  IRQ 49 stayed off (the driver polls; irq=1 not tried). Registers after the boot: gpu/m2-sgx-ukernel-20261203.txt.
