@@ -317,6 +317,11 @@ for u in j2a-usbnet j2a-usb-indicator; do
   ln -sf /usr/lib/systemd/system/$u.service $S/etc/systemd/system/multi-user.target.wants/$u.service
 done
 ln -sf /dev/null $S/etc/systemd/system/orchard-usb-network.service
+#  - The backlight: omarchy-powerd restores /var/lib/omarchy-powerd/brightness and uses full brightness without it,
+#    and the RAM overlay loses it at power-off. Full (2047) cost about 1.5 A from the battery, 5.5 W of heat, and the
+#    iPad drained 1.2 A on USB; at 40 % it charged (+0.23 A), measured with the gauge on 2026-12-03. Seed 40 %.
+install -d -m 0755 $S/var/lib/omarchy-powerd
+echo 819 > $S/var/lib/omarchy-powerd/brightness
 install -d -m 0755 $S/etc/systemd/user
 for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service; do
   ln -sf /dev/null $S/etc/systemd/user/$u
@@ -324,7 +329,8 @@ done
 #  - The GPU (2026-12-03: the SGX543MP4 runs Apple's iOS 8.4.1 A5 microkernel under apple-sgx; its 2D engine draws):
 #    j2a-gpu loads gpu-sched, drm_dma_helper and apple-sgx from the matching kernel build (kit/build/gpu-modules/
 #    j2a-omarchy, or j2a-omarchydbg for J2A_DEBUG=1) before the desktop, with the firmware from gpu-seed/ (made by the
-#    case's gpu/extract-sgx543.py; Apple's, local to this image). j2a.gpu=0 on the command line skips it.
+#    case's gpu/extract-sgx543.py; Apple's, local to this image). It runs only with j2a.gpu=1 on the command line:
+#    the driver keeps the GPU's clocks on and nothing powers it down yet.
 #    labwc stays on simpledrm's card0: a client on apple-sgx's card1 makes it refuse to restart its microkernel.
 kmods=/gpumods/j2a-omarchy; [[ $J2A_DEBUG == 1 ]] && kmods=/gpumods/j2a-omarchydbg
 if [[ -s /out/gpu-seed/sgx543.fw && -f $kmods/apple-sgx.ko ]]; then

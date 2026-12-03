@@ -1,8 +1,9 @@
 [Unit]
-Description=J2A: the GPU (apple-sgx) and its microkernel, before the desktop
+Description=J2A: the GPU (apple-sgx) and its microkernel, before the desktop (only with j2a.gpu=1)
 After=local-fs.target systemd-udevd.service
 Before=greetd.service
-ConditionKernelCommandLine=!j2a.gpu=0
+# Off unless asked for: the driver runs the GPU's clocks always on and nothing idles or powers it down yet.
+ConditionKernelCommandLine=j2a.gpu=1
 
 [Service]
 Type=oneshot

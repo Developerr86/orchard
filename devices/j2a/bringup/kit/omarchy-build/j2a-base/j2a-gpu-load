@@ -1,7 +1,8 @@
 #!/bin/bash
 # J2A: the GPU. Loads apple-sgx (gpu-sched, drm_dma_helper, apple-sgx, built with this image's kernel) once the USB
 # console is up, and waits for its microkernel (Apple's iOS 8.4.1 A5 microkernel, /usr/lib/firmware/apple/sgx543.fw).
-# j2a.gpu=0 on the kernel command line leaves the GPU off. The desktop stays on simpledrm (labwc: WLR_DRM_DEVICES).
+# Only with j2a.gpu=1 on the kernel command line (j2a-gpu.service): without power management the GPU stays off.
+# The desktop stays on simpledrm (labwc: WLR_DRM_DEVICES).
 set -u
 grep -qw 'j2a.gpu=0' /proc/cmdline && { echo "j2a.gpu=0: the GPU stays off"; exit 0; }
 [[ -f /usr/lib/firmware/apple/sgx543.fw ]] || { echo "no apple/sgx543.fw: the GPU stays off"; exit 0; }

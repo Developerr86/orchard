@@ -41,7 +41,7 @@ case $VARIANT in
   # nandsftl, with every -EBADMSG of apple-sftl-core.c logging its line (applied for this build only, then reverted).
   sftltrace) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL" ;;
-  omarchy|omarchydbg|omarchygpu) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE_EXTEND=y'$'\n'"$LATENCY_CFG"$'\nCONFIG_MODULES=y\nCONFIG_DRM_APPLE_SGX=m'
+  omarchy|omarchydbg|omarchygpu) EXTRA_CFG=$'CONFIG_APPLE_H2FMI_RO=y\nCONFIG_MTD=y\nCONFIG_MTD_APPLE_SFTL=y\n# CONFIG_MTD_APPLE_SFTL_KUNIT_TEST is not set\n# CONFIG_MTD_APPLE_H2FMI is not set\n# CONFIG_MTD_BLOCK is not set\n# CONFIG_MTD_UBI is not set\nCONFIG_PARTITION_ADVANCED=y\nCONFIG_LWVM_PARTITION=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_DRM=y\nCONFIG_DRM_SIMPLEDRM=y\nCONFIG_DRM_FBDEV_EMULATION=y\n# CONFIG_FB_SIMPLE is not set\nCONFIG_MEMCG=y\nCONFIG_BPF_SYSCALL=y\nCONFIG_CGROUP_BPF=y\nCONFIG_NAMESPACES=y\nCONFIG_USER_NS=y\nCONFIG_NET_NS=y\nCONFIG_FUSE_FS=y\nCONFIG_ZRAM=y\nCONFIG_CMDLINE_EXTEND=y'$'\n'"$LATENCY_CFG"$'\nCONFIG_MODULES=y\nCONFIG_DRM_APPLE_SGX=m\nCONFIG_BATTERY_APPLE_HDQ=y'
             EXTRA_SYMS="CONFIG_APPLE_H2FMI_RO CONFIG_MTD CONFIG_MTD_APPLE_SFTL CONFIG_LWVM_PARTITION CONFIG_DRM_SIMPLEDRM CONFIG_DRM_FBDEV_EMULATION CONFIG_MEMCG CONFIG_CMDLINE_EXTEND CONFIG_OVERLAY_FS CONFIG_EXT4_FS" ;;
   *) echo "unknown VARIANT $VARIANT (none, nandsftl, sftltrace, omarchy, omarchydbg or omarchygpu)"; exit 1 ;;
 esac
@@ -133,6 +133,8 @@ case $NAME in j2a-omarchy|j2a-omarchydbg|j2a-omarchygpu)
   grep -q '^CONFIG_DRM_APPLE_SGX=m' $T/.config || { echo 'config: DRM_APPLE_SGX is not =m'; exit 1; }
   # Only the GPU's modules (multi_v7's other =m modules are not wanted): apple-sgx and the helpers it selected as =m.
   kos=drivers/gpu/drm/apple-sgx/apple-sgx.ko
+  # the battery gauge (bq27540 over HDQ on UART5): voltage, current, temperature, charge
+  grep -q '^CONFIG_BATTERY_APPLE_HDQ=m' $T/.config && kos="$kos drivers/power/supply/apple-hdq-battery.ko"
   grep -q '^CONFIG_DRM_SCHED=m' $T/.config && kos="drivers/gpu/drm/scheduler/gpu-sched.ko $kos"
   grep -q '^CONFIG_DRM_GEM_DMA_HELPER=m' $T/.config && kos="drivers/gpu/drm/drm_dma_helper.ko $kos"
   make -C $T -j"$(nproc)" $kos

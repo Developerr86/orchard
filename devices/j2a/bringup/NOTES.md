@@ -807,3 +807,31 @@ Kernel `j2a-omarchygpu-staging.bin` 760deb21… (image a852b8d2… unchanged). A
   simple-framebuffer node) at zoom 2 (768x1024), the copy applies the turn and the scale, and labwc moves to card1.
   - Open questions: dumb buffers are write-combined on the CPU side, so pixman reads during blending may be slow
     (measure); fbcon on simpledrm still draws into the same memory.
+
+## 2026-12-03 17:05–18:30: GPU at boot works; GPU copies give no felt gain; the heat was the backlight
+- **Step 1 (image c375c1ce…, kernel a14a27fa…):** j2a-gpu loaded apple-sgx before greetd, "SGX microkernel up" at
+  60.7 s; labwc on card0 only; boot 1 min 11 s; no failed units.
+- **Step 2, live:** Linux fork `899ef643d` `drm/apple-sgx: Present a turned panel upright, optionally at half size`:
+  the turn comes from the simple-framebuffer node's rotation (simpledrm's 90 is DRM_MODE_ROTATE_270), and zoom=2.
+  - Loaded with zoom=2: "presented 768x1024 (turn 270, zoom 2)". labwc on card1: output Unknown-2 768x1024, transform
+    normal, scale 1. 93 % idle.
+  - **The user felt no difference** ("the same kind of sluggish"): the copy was about 7 % of a core; the
+    sluggishness is qs and labwc rendering on the CPU. Parked.
+- **Heat** ("really really hot, even on idle"):
+  - The GPU was powered down by hand. `rmmod apple_sgx` oopsed (`apple_sgx_mmu_unmap` from `sgx_gem_free`,
+    `drm_gem_fb_destroy`: a framebuffer freed after the page tables) and left the module stuck at -1 and two
+    udev-workers in D (load 2.4). The PMGR writes ((v | 0x300) & ~0xf, GFX then GFX_SYS) gave GFX 0x0 and
+    GFX_SYS 0x300. The iPad still did not cool.
+  - **The bq27540 gauge**: Orchard's `apple-hdq-battery` (CONFIG_BATTERY_APPLE_HDQ, which names the J1) was off in
+    our config. Loaded as a module live: "29%, 3691 mV, -1201 mA, 2779/9790 mAh, 202 cycles", battery 43.1 °C.
+  - **Backlight sweep** (mean battery current): 2047 → -1.20 A, 614 (30 %) → +0.31 A, 0 → +0.34 A, 819 (40 %) →
+    +0.23 A. **Full brightness costs about 1.5 A, 5.5 W.** omarchy-powerd restores /var/lib/omarchy-powerd/brightness
+    and uses full without it, and the RAM overlay loses it every boot. At 40 % the battery went to 38.0 °C, charging
+    at +0.30 A.
+- **SoC die sensor** (ADT /arm-io/tempsensor, 0x3f10d000, "PMGR SOC Die Temp Sensor"): CTL0 0x00080004, CTL2
+  0x01005b0a, fuse slope 0x00190100, readBK 0 (not running; starting it needs the control register's meaning).
+  The PMU has six thermistors (tdev1-6: dock, WLED and charger, H4G (the SoC), Wi-Fi, NAND, bridge flex) behind its
+  ADC.
+- **Built: kernel d7624d44…** (CONFIG_BATTERY_APPLE_HDQ=y) and **image eef82060…**:
+  - brightness seeded 819;
+  - j2a-gpu only with `j2a.gpu=1` (or run /usr/lib/j2a/j2a-gpu-load by hand); labwc on card0.
