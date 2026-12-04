@@ -948,3 +948,5 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
   - The user: the screen looks right; the drawer opens a little faster and now shows "a very choppy animation instead of
     … just appearing". Launcher reveal is 0 ms without a GPU, so this is the drawer drawing in stages, now visible
     because frames get through.
+- **L2 <3 3 1>** did not boot (no root, no serial: corruption beyond the SFTL); the linux fork keeps <4 4 2>, the J2A's
+  fastest safe timing (<8 8 8> safe and slow, <3 3 1> and <2 2 1> corrupt).
