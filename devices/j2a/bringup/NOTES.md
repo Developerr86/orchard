@@ -160,7 +160,7 @@ Shell: `tools/ser.py /dev/cu.usbmodem1203 'cmd' ...` (non-interactive) or `scree
 | Timer/IRQ | AIC1 timer PASS, IPIs live, LATE-SMOKE PASS |
 | Display | simplefb fb0 2048x1536x32, fbcon rotated; WLED backlight 1669/2047 |
 | Touch | `S5L8940X Capacitive TouchScreen` input0; Z2 firmware (J1.mtprops = J2a.mtprops) uploaded over SPI, IRQ firing |
-| Wi-Fi | BCM4330 over USB (0a5c:bd19, "P=J2 p=3.1"), firmware 5.102.30.56 loaded, wlan0 MAC 4c:b1:99:xx:xx:xx (the unit's own, from its ADT) |
+| Wi-Fi | BCM4330 over USB (0a5c:bd19, "P=J2 p=3.1"), firmware 5.102.30.56 loaded, wlan0 MAC 4c:b1:99:xx:xx:xx |
 | USB gadget | dwc2 g_cdc: ACM shell + ECM usb0 |
 | Charging | `/var/log/charge.log`: PMU 0x3e 02 -> 4a (1000 mA input limit) |
 | Storage | MTD off: no /proc/mtd, only ram/loop block devices; NAND untouched |
@@ -863,11 +863,6 @@ Written and verified. Boot 1 min 9.7 s (kernel 21.4 s + userspace 48.3 s), no fa
 j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (built-in gauge): Charging 69 %,
 3.953 V, +0.162 A, 29.6 °C. **Backlight 819/2047** (the seeded 40 %).
 
-## 2026-12-03 23:27: image eef82060… and kernel d7624d44… booted
-Written and verified. Boot 1 min 9.7 s (kernel 21.4 s + userspace 48.3 s), no failed units. j2a-gpu inactive (no
-j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (built-in gauge): Charging 69 %,
-3.953 V, +0.162 A, 29.6 °C. **Backlight 819/2047** (the seeded 40 %).
-
 ## 2026-12-03 23:45: Wi-Fi joins and reaches the internet; the password prompt fix
 - **Settings' Wi-Fi password field lost focus as the user typed:** the keyboard closed and focus went to Settings'
   search. Cause: our WifiPage rows rebuild (the 10 s signal refresh, a settled scan). PasswordRow is inside its
@@ -948,5 +943,117 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
   - The user: the screen looks right; the drawer opens a little faster and now shows "a very choppy animation instead of
     … just appearing". Launcher reveal is 0 ms without a GPU, so this is the drawer drawing in stages, now visible
     because frames get through.
-- **L2 <3 3 1>** did not boot (no root, no serial: corruption beyond the SFTL); the linux fork keeps <4 4 2>, the J2A's
-  fastest safe timing (<8 8 8> safe and slow, <3 3 1> and <2 2 1> corrupt).
+- **L2 <3 3 1>** (Linux fork `40bd2430e`, kernel 54990d3b…): no root and no serial shell. /init did not fall back,
+  and ttyGS0 never answered, so corruption likely reached the kernel itself. Restarted with Power+Home. Linux fork
+  `917df3e20` `ARM: dts: apple: j1: Keep the L2 at <4 4 2>`. **<4 4 2> is the J2A's L2 timing** (<8 8 8> safe and
+  slow, <3 3 1> and <2 2 1> corrupt). Kernel c03c73e2… (native, L2 <4 4 2>, prefetch, NEON copy).
+
+## 2026-12-04 16:30–18:00: the drawer in one piece, the shell's QML compiled ahead, Firefox defaults
+All measured live (RAM overlay) on kernel c03c73e2… with image 25a0746e…, then built into the next image.
+- **The drawer** (bench/drawerprobe.py, open/close over IPC; `qt.scenegraph.time.*` showed rendering was only 100–200 ms
+  an open):
+  - The cause of the 2.2 s of main-thread CPU on *every* open: the launcher laid itself out from its window's size,
+    and the window is unmapped while closed. Each open it reported 0, then a part size, then the screen: phone layout,
+    a half layout, then the pad layout, each re-creating every page Loader and tile (3–4 rebuilds an open).
+  - Fixes (kit/omarchy-build/j2a-shell/drawer-fast.py):
+    - layout from the screen;
+    - on the software desktop, the window starts below the bar and is opaque (labwc then culls everything under it);
+    - its first frame is the whole drawer (no transparent hold, no fade), and close unmaps without an emptied frame;
+    - the wallpaper's window is opaque (it was "transparent": labwc cleared, then blended a full-screen image).
+  - Per open: shell main thread **2.2 s → 0.35 s**, first frame **2.4 s → 0.6 s**, labwc **96 → 11–15 ticks**. The
+    shell now renders one frame (67–91 ms) per open. The wallpaper alone: labwc −20 % per full-screen frame. Idle is
+    one update a minute (the clock).
+- **The shell's start** (startthreads: thread CPU and IPC-ready time after a restart):
+  - `qt.qml.diskcache` showed Quickshell's own 111 files load as `qs:@/qs/…` URLs, which Qt's disk cache refuses
+    ("File has to be a local file."): compiled on every start. Only the 91 plugin files (file://) were cached. Also,
+    the plugins' cache entries check their imports' compiled bytes, so any change to how the core is compiled makes
+    them all recompile once.
+  - **qs-unitcache** (kit/omarchy-build/qs-unitcache/): a Qt unit-cache hook (QQmlPrivate::QmlUnitCacheHookRegistration,
+    the mechanism qmlcachegen's loaders use), preloaded into qs only and removed from its own LD_PRELOAD. It serves
+    `qmlcachegen --only-bytecode` output for every file under the shell, qs:@ and file:// alike, mmapped. A unit is
+    used only while its source has the exact mtime it was compiled with (the iPad's clock is not set, so "newer
+    than" cannot be trusted). Built in the omarchy-a armv7h builder against the iPad's own Qt 6.12.1 headers. The
+    units are compiled in the image build (chroot, qemu), after every shell patch.
+  - 187 files served, 0 compiled; QML loader thread **9–16 s → 1.9 s** of CPU; shell IPC up **20–29 s → 5.7–9.5 s**
+    after a restart. No new warnings (the same set as the boot log). Screens checked by screenshot (grim).
+  - labwc's autostart also gets QS_DISABLE_FILE_WATCHER=1 and QS_NO_RELOAD_POPUP=1, as omarchy-launch-shell sets.
+- **Firefox 157** (fxbench: a throwaway profile, all Firefox processes' CPU for 75 s from launch, offline):
+  - defaults for this hardware via AutoConfig (j2a-firefox/fx-prefs.py; no Fission, no preallocated process, no disk
+    cache on a RAM disk, no telemetry/studies/Pocket/sponsored feeds/local AI, no speculative connections, no cosmetic
+    animations, accessibility off): first start **70–76 s → 53–56 s** of CPU, **11 → 7** processes, ~280 MiB less
+    resident;
+  - a clean seed profile with its startup cache (fx-seed.sh: made at its final paths in a private mount namespace,
+    nothing browsed, keys/logins/cookies/session/telemetry state removed; local to the image): first start of a boot
+    **55 → 48 s**.
+- Not done: Firefox itself remains slow on two A9 cores with software WebRender; rendering it at a lower buffer scale
+  would be the next lever, at the cost of sharpness.
+- **On the image** (c1c0d763…, production; written from iOS at 7.1 MB/s and verified, booted 19:23): system up in
+  46 s; 187 shell units served from the image, 0 compiled; IPC up 5.7 s after a restart; drawer open 0.74 s (first)
+  / 0.43 s of shell CPU, first screen update 1.0 / 0.6 s, close ~0.04 s. Firefox's first launch of the boot used
+  84 s of CPU in 75 s (7 processes, 717 MiB) with the seed's startup cache reused, against 48 s measured with a warm
+  page cache, i.e. libxul read cold from NAND. Later launches (run on the iPad, nohup): 44.0 s with 62 MiB still read
+  from storage (busy until ~41 s), then 37.6 s with 5 MiB (busy until ~37 s), 7 processes, ~700 MiB. The first
+  attempt at that re-run was lost to a USB drop (the iPad itself stayed responsive). The person's own take: touch on point, Firefox launches and loads faster, everything a bit faster.
+
+## 2026-12-04 19:50–21:10: screen rotation (built; not yet written or booted)
+- **What was missing.** omarchy-a's rotation daemon (`/usr/libexec/arch-ipad-rotate-output`: iio-sensor-proxy,
+  debounce, rotation lock, `wlr-randr --transform`) exited with "no accelerometer". The ADT has one:
+  `/arm-io/i2c2/accelerometer` = `accelerometer,lis331dlh` at 0x19 (orientation `<0x1 0xff00 0x10000>`), on i2c2
+  (0x3400000, irq 0x14, clock-gates 0x52 whose device-clocks entry gives power-state index 0x4f, PMGR 0xf10113c;
+  pins 0xa00/0xa01 = gpio80/81), with gyro,ap3gdl at 0x68/0x6a and als,tsl2581 at 0x39.
+- **labwc turning the picture is too slow** (live, 19:35): `wlr-randr --transform 90` cost labwc 2.5 s of CPU, a
+  drawer open/close afterwards gave 26 screen updates at ~0.3 s each (843 ms of copy) against 3-5 upright.
+- **Linux fork** (local, not pushed):
+  - `4e69753e0` `ARM: dts: apple: j1: Add I2C2 and the accelerometer` (st,lis331dlh-accel, mount matrix x, -y, z
+    from the ADT; polled, no interrupt pins);
+  - `65192f2c4` `drm/tiny: simpledrm: Offer a turned scanout in its own shape too, and flip`: a second mode in the
+    scanout's own shape (2048x1536, copied unturned: a plain memcpy per row) after the preferred upright one, and a
+    writable `simpledrm.flip` that turns either a further 180 degrees (the scanout reversed in place when it changes,
+    so nothing has to redraw). One mutex orders it against the copies.
+  - kit: omarchy kernels build st_accel in (`IIO_ST_ACCEL_3AXIS`, `_I2C_3AXIS`, `ST_SENSORS_CORE`, `_I2C`).
+  - **Kernel 53c4a7c9…** (`build/j2a-omarchy-staging.bin`), no new warnings.
+- **Image** (`j2a-rotate/`): `rotate-patch.py` gives the daemon a J2A path: orientation → mode + flip + a libinput
+  calibration matrix for the portrait digitizer (a marked `<libinput>` block in ~/.config/labwc/rc.xml, then
+  `labwc --reconfigure`); labwc stays at transform normal. normal = upright, no flip, identity; bottom-up = upright,
+  flip, `-1 0 1 0 -1 1`; left-up = 2048x1536 (Home on the left, by the turn-90 geometry), `0 -1 1 1 0 0`; right-up =
+  2048x1536 flipped, `0 1 0 -1 0 1`. tmpfiles makes the flip parameter writable by group video.
+  - The auto-brightness shortcut now tests for an IIO light sensor (in_illuminance_*), not for any IIO device, or
+    the accelerometer would bring back its 3.5 s Python calls.
+  - **Image edc5bc9e…** (production), 724598 blocks in 7 ranges; copies `.rot1`.
+- To check on the hardware: the accelerometer's axes (iio-sensor-proxy wants negative raw Y upright; a udev
+  ACCEL_MOUNT_MATRIX fixes it without a rebuild), which landscape each flip shows, touch in all four, and whether
+  labwc's reconfigure applies the matrix to the digitizer already open.
+
+## 2026-12-04 21:38–22:10: rotation on the hardware
+- Kernel 53c4a7c9… and image edc5bc9e… (written over USB after a cable change; usbmuxd had stopped listing the iPad
+  on the old cable). Boot fine; `st-accel-i2c 1-0019`, iio:device0 `lis331dlh`, mount matrix `1, 0, 0; 0, -1, 0; 0, 0,
+  1`; iio-sensor-proxy active; `simpledrm/parameters/flip` root:video 0664.
+- **Works in all four** (the user: "screen rotation worked, the animation is janky but it works as it should").
+  Raw upright portrait Y +912 (so -912 after the matrix, as iio-sensor-proxy wants). Daemon log: normal →
+  1536x2048, left-up → 2048x1536, bottom-up → 1536x2048 flipped, right-up → 2048x1536 flipped.
+- **A turn, timed** (`turnprobe.py`): the mode change 0.65-0.7 s for the command, 4 screen updates until 1.4 s,
+  labwc 0.7 s of CPU; `labwc --reconfigure` (the touch matrix) 0.36 s; a flip write 73 ms; **the shell 3.9 s**.
+  Per thread: QQuickPixmapReader 5.5 s (to landscape) and 2.9 s (back), the main thread 0.2 s. The only file
+  opened was the theme's 01-mountain-horses.webp: the lock service's hidden pre-decode (plugins/lock/Service.qml,
+  sourceSize = the screen's width and height, shared with LockView's decodeSize) decoded the WebP again for the
+  swapped size. The desktop wallpaper was already orientation-free (Background.qml's square decode in touch mode).
+- **Fix** (`j2a-rotate/lock-square.py`, tried live): on a tablet both ask for a square of the longer edge. **A turn
+  now costs the shell ~0.4 s** of CPU (main 0.23-0.25 s, the rest pooled threads); the image loader does not run.
+- Image rebuilt with it (in make-root-image.sh after rotate-patch.py, before the QML precompile).
+- **Image eb94b216…** (rotation + the lock fix; 225 QML units compiled, 0 failed); copies `.rot2`. Not yet written.
+
+## 2026-12-04 22:10–22:40: the side switch locks rotation; a Wi-Fi scare
+- **Side switch → rotation lock** (the user's choice; `j2a-rotate/side-switch.py`, tried live): omarchy-mute-switch
+  already follows the switch (gpio-keys-switch, KEY_MUTE held while on, debounced, read at the session's start); its
+  position now sets omarchy-rotation-lock's file (on = locked) with an OSD ("Rotation locked", the control centre's
+  lock glyph). The rotation daemon, the control centre toggle and the Display page read that file.
+  `~/.config/omarchy/side-switch` = `mute` restores the mute. Side effect: the mute path had been retrying every 2 s
+  ("Could not connect to PipeWire": no PipeWire in this session), a wpctl each time. The user: "lock switch and touch
+  both fine" (touch checked in landscape).
+- **Wi-Fi "nothing happens"** after the password: NetworkManager's audit said `connection-add-activate … pid=3605
+  uid=1000 result="fail" reason="Not authorized to control networking."` pid 3605 was the shell restarted over SSH
+  for the lock test: in orchard-ssh.service's cgroup, not the login session's, so polkit's active-session rule did
+  not apply. Moved into session-c1.scope, Wi-Fi joined. Not an image problem; the bench's qsrestart.py now puts
+  what it starts into labwc's session cgroup first.
+- Image rebuilt with lock-square and side-switch (copies `.rot3`).
+- **Image 4136bb5e…** (rotation, lock-square, side-switch; 225 QML units, 0 failed), with kernel 53c4a7c9…. Not yet written.

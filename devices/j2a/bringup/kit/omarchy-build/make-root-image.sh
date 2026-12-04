@@ -103,7 +103,8 @@ PY
 #    about 45 % CPU for a second or more, which starved the picker it waited for. Wait for the instance's IPC
 #    socket first (a file test), then ping at most every 0.5 s. The picker keeps llvmpipe: its masks need OpenGL.
 #  - omarchy-auto-brightness status/available is a Python program (3.5 s of CPU a call) that three shell views run.
-#    With no IIO device at all there is no light sensor to find: answer as it does, without starting Python.
+#    With no IIO light sensor (in_illuminance_input or _raw, what it looks for) there is none to find: answer as it
+#    does, without starting Python. (The accelerometer is an IIO device too, since the rotation work.)
 python3 - "$S" <<'PY'
 import os, sys
 from pathlib import Path
@@ -138,9 +139,11 @@ while p.is_symlink():          # absolute links point into the stage, not the co
 print("omarchy-auto-brightness is", p.relative_to(root))
 s = p.read_text()
 assert s.startswith("#!/bin/sh\n") and s.rstrip().endswith('exec /usr/libexec/arch-ipad-auto-brightness "$@"'), s[:200]
-s = s.rstrip()[:-len('exec /usr/libexec/arch-ipad-auto-brightness "$@"')] + '''# J2A: no IIO device, so no light sensor: answer status and available as the daemon would, without Python.
+s = s.rstrip()[:-len('exec /usr/libexec/arch-ipad-auto-brightness "$@"')] + '''# J2A: no IIO light sensor: answer status and available as the daemon would, without Python.
 j2a_iio=
-for j2a_dev in /sys/bus/iio/devices/iio:device*; do [ -e "$j2a_dev" ] && j2a_iio=1; done
+for j2a_dev in /sys/bus/iio/devices/iio:device*/in_illuminance_input /sys/bus/iio/devices/iio:device*/in_illuminance_raw; do
+  [ -e "$j2a_dev" ] && j2a_iio=1
+done
 if [ -z "$j2a_iio" ]; then
   case "${1:-}" in
     available) exit 1 ;;
@@ -381,6 +384,21 @@ assert s.count(a) == 1
 p.write_text(s.replace(a, "Date.now() - cached.at < 300000"))
 print("drawer: patched AppLibrary.qml, Menu.qml")
 DRAWER
+# The drawer in one piece (2026-12-04, tried live): laid out from the screen rather than its unmapped window (which
+# re-laid every page 3-4 times an open), opaque below the bar, whole from its first frame; the wallpaper opaque.
+# Per open: 2.2 s -> 0.35 s of the shell's main thread, first frame 2.4 s -> 0.6 s, labwc 96 -> ~13 ticks.
+python3 /out/j2a-shell/drawer-fast.py $S
+# Rotation (2026-12-04): the LIS331DLH on I2C2 feeds iio-sensor-proxy and omarchy-a's rotation daemon, which on this
+# board picks simpledrm's mode (upright 1536x2048 or the scanout's own 2048x1536) and flip instead of a labwc
+# transform (pixman turning every frame cost ~3x a frame, measured), and turns touch with a libinput matrix.
+python3 /out/j2a-rotate/rotate-patch.py $S
+# The lock's hidden wallpaper copy was sized to the screen and decoded the WebP again on every turn (5.5 s of the
+# image loader's CPU); on a tablet it and the lock view now share one square decode (0.4 s of shell CPU a turn).
+python3 /out/j2a-rotate/lock-square.py $S
+# The side switch locks rotation (the user's choice, 2026-12-04, tried live), through omarchy-rotation-lock's file;
+# ~/.config/omarchy/side-switch = "mute" gives it back to the mute.
+python3 /out/j2a-rotate/side-switch.py $S
+install -Dm644 /out/j2a-rotate/j2a-rotate.conf $S/usr/lib/tmpfiles.d/j2a-rotate.conf
 # --- every J2A image (j2a-base/) ---
 #  - j2a-usbnet: 169.254.77.2 on usb0, so the computer on the cable reaches SSH (it takes a 169.254 address itself).
 #    orchard-usb-network is masked: it needs Orchard's busybox udhcpd, absent here, and failed on every reconnect.
@@ -458,6 +476,44 @@ patch("usr/libexec/arch-ipad-login-session",
       '  /usr/bin/labwc -m -d 2>"$XDG_RUNTIME_DIR/labwc-debug.log" || true')
 DBG
 fi
+# --- Firefox (2026-12-04, measured on the iPad from launch, 75 s) ---
+#  - Defaults for two A9 cores and 1 GB (j2a-firefox/fx-prefs.py, AutoConfig): 70-76 s of CPU and 11 processes on a
+#    first start, now 53-56 s and 7, ~280 MiB less resident.
+#  - A clean profile (j2a-firefox/fx-seed.tgz, made offline by fx-seed.sh on the iPad, nothing browsed; keys,
+#    logins, cookies, session and telemetry state removed) with its startup cache: the RAM overlay made every
+#    boot's first Firefox start a new profile. 55 -> 48 s of CPU. Local to this image.
+python3 /out/j2a-firefox/fx-prefs.py $S
+if [[ -s /out/j2a-firefox/fx-seed.tgz ]]; then
+  tar -xzf /out/j2a-firefox/fx-seed.tgz -C $S/home/tablet --numeric-owner
+  chown -R 1000:1000 $S/home/tablet/.config/mozilla $S/home/tablet/.cache/mozilla
+  echo "firefox seed: $(sed -n 's/^Default=//p' $S/home/tablet/.config/mozilla/firefox/installs.ini)"
+fi
+# --- the shell's QML, compiled ahead (2026-12-04) ---
+# Quickshell loads its config as qs:@ URLs, which Qt's disk cache refuses ("File has to be a local file."): every
+# start compiled ~110 files again, ~8-16 s of the QML loader thread. qs-unitcache (a Qt unit-cache hook, preloaded
+# into qs only) serves qmlcachegen's bytecode for every file under the shell (qs:@ and file:// alike), each valid
+# while its source keeps the mtime it was compiled with. Shell IPC up 20-29 s -> ~6 s after a restart, on the iPad.
+# This runs last among the shell's patches: a file patched after it would just be compiled at run time again.
+# Also QS_DISABLE_FILE_WATCHER and QS_NO_RELOAD_POPUP, as omarchy-launch-shell sets them: the root is read-only.
+install -d -m 0755 $S/usr/lib/j2a/qs-units
+install -m 0755 /out/qs-unitcache/libqs-unitcache.so $S/usr/lib/j2a/libqs-unitcache.so
+install -m 0755 /out/qs-unitcache/compile-shell.sh $S/tmp/j2a-compile-shell.sh
+QMLC_LOG=/tmp/j2a-qmlcachegen.log chroot $S /bin/bash /tmp/j2a-compile-shell.sh /usr/share/omarchy/shell /usr/lib/j2a/qs-units
+rm -f $S/tmp/j2a-compile-shell.sh $S/tmp/j2a-qmlcachegen.log
+echo "qs-units: $(find $S/usr/lib/j2a/qs-units -type f | wc -l) files, $(du -sh $S/usr/lib/j2a/qs-units | cut -f1)"
+(( $(find $S/usr/lib/j2a/qs-units -type f | wc -l) > 100 ))
+python3 - "$S" <<'UNITS'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "usr/share/omarchy/default/labwc/autostart"
+s = p.read_text()
+a = 'qs -p "$OMARCHY_PATH/shell/shell.qml" > "$XDG_RUNTIME_DIR/omarchy-shell.log" 2>&1 &'
+assert s.count(a) == 1
+# Only a prefix: the measuring boot's block may already continue an earlier line into this one.
+p.write_text(s.replace(a, "LD_PRELOAD=/usr/lib/j2a/libqs-unitcache.so QS_UNITCACHE_SRC=\"$OMARCHY_PATH/shell\" "
+                          "QS_UNITCACHE_DIR=/usr/lib/j2a/qs-units QS_DISABLE_FILE_WATCHER=1 QS_NO_RELOAD_POPUP=1 \\\n  " + a))
+print("qs-units: autostart preloads qs-unitcache")
+UNITS
 install -d -m 0755 $S/etc/orchard
 cat > $S/etc/orchard/j2a-image.json <<EOF
 {"board": "j2a", "kind": "experimental bring-up root, hand-built (not orchard build)", "debug": $J2A_DEBUG,
