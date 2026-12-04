@@ -929,3 +929,22 @@ j2a.gpu=1), apple_sgx not loaded, GFX_SYS and GFX 0x300 (off). **Battery** (buil
   and there is no /etc/pam.d/omarchy-lock-password (no installer ran). powerd now treats no PIN as nothing to lock.
   There is no system suspend (/sys/power/state empty, logind CanSuspend "na"), so the screen stays dark until Power or
   Home. The user: "power button works now, screen stays dark". In make-root-image.sh (NOLOCK).
+
+## 2026-12-04 15:20–16:10: L2 at <4 4 2>, and a NEON screen copy
+- Image **25a0746e…** written and verified: Home as on iOS, Power without a PIN, the Wi-Fi prompt guard, and the rest.
+- **L2 <4 4 2>** (Linux fork `220fd3810`, kernel f48d7569…):
+  - SFTL loaded; boot 47.2 s;
+  - **bench/memstress.c** (2 threads × 120 s, 16 MiB written, copied and verified twice per pass, plus strided reads):
+    166 passes, **0 errors**;
+  - membench: latency 64 KiB 15.8 ns, 256 KiB 27.6, 512 KiB 31.6, 1 MiB 39.2 (from 26.3/45.3/49.6/74.5 at <8 8 8>);
+    memcpy 256 KiB **1522 MB/s** (from 864).
+- **The copy, measured** (simpledrm_copy counters over three drawer open/close cycles, native, scalar): 41 updates of
+  3146 kpx (full screen), **73.6 ms each, 23.4 ns a pixel**, worst 81.3 ms; 3.0 s of copying in 24 s.
+- Linux fork `d90efddd0` `drm/tiny: simpledrm: Gather turned tiles with NEON`:
+  - simpledrm_neon.c (arm_neon.h only, CC_FLAGS_FPU, built in only) transposes 4x4 blocks with VTRN for the unzoomed
+    rotation-90 tiles; the scalar loop stays for the rest;
+  - checked against the scalar mapping on 2000 random tiles under QEMU: 0 wrong pixels.
+  - Kernel 682fb7ab…, same test: 104 updates (2484 kpx), **28.6 ms each, 11.5 ns a pixel**, worst 43.6 ms; boot 45.8 s.
+  - The user: the screen looks right; the drawer opens a little faster and now shows "a very choppy animation instead of
+    … just appearing". Launcher reveal is 0 ms without a GPU, so this is the drawer drawing in stages, now visible
+    because frames get through.
