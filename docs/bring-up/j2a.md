@@ -313,20 +313,94 @@ Qt Quick software backend) did not. A few taps cost it about 15 s of CPU.
   `BTN_TOUCH` down with no finger on the glass, and the control centre then ignored every touch until a good report
   arrived.
 
+## 11. Since the import (2026-12-03 → 12-04): a faster, more usable desktop
+
+OrchardLinux took the first round on 2026-12-02/03 ([linux#103](https://github.com/OrchardLinux/linux/pull/103),
+[orchard#468](https://github.com/OrchardLinux/orchard/pull/468), [#473](https://github.com/OrchardLinux/orchard/pull/473)).
+What follows was measured on the same 32 GB unit, booted from its own flash (root written from iOS), on
+Developerr86/linux `j2a-bringup` and the image script in [`devices/j2a/bringup/kit/omarchy-build/`](../../devices/j2a/bringup/kit/omarchy-build/).
+Dated details: [`devices/j2a/bringup/NOTES.md`](../../devices/j2a/bringup/NOTES.md).
+
+| | 2026-12-02/03 | 2026-12-04 |
+|---|---|---|
+| Boot to the desktop | 5 min 35 s, then 1 min 10 s | **45-47 s** (kernel ~15 s + userspace ~31 s) |
+| L2 cache (1 MiB PL310) | off (iBoot leaves it off) | **on**, tag/data latency <4 4 2>, prefetch |
+| Memory latency 256 KiB / memcpy 256 KiB | 81-164 ns / 335-340 MB/s | **27.6 ns / 1522 MB/s** |
+| Resolution | 1536×2048, or half size (zoom 2) to stay usable | **native 1536×2048** at scale 2 |
+| Full-screen turned copy | 73.6 ms (23.4 ns/px) | **28.6 ms** (11.5 ns/px, NEON) |
+| App drawer open | 9-10 s; then 2.2 s of shell CPU, first frame 2.4 s | **0.35-0.74 s** of shell CPU, first frame **0.6-1.0 s** |
+| Shell start after login (IPC up) | 20-29 s | **5.7 s** (QML loader thread 9-16 s → 1.9 s) |
+| Firefox first start (CPU in 75 s) | 70-76 s, 11 processes | **53-56 s**, 7 processes, ~280 MiB less; 38-44 s once its files are cached |
+| Idle | 42-58 % (measuring boot), program starts 12/s | **~one screen update a minute**; 4.3 starts/s, then storms removed |
+| Buttons | none reached Linux | Home, Power, volume, side switch |
+| Wi-Fi | listed networks | **joins WPA2 and reaches the internet** from Settings |
+| Battery | unknown | gauge (bq27540 over HDQ): %, V, A, °C, cycles |
+| Rotation | fixed portrait | **all four orientations** from the accelerometer; side switch = rotation lock |
+
+### Kernel (Developerr86/linux `j2a-bringup`)
+- **L2 cache on.** The 1 MiB PL310 was off (CTRL 0, latencies 0x777) and J1's tree had no node.
+  [ac1edee6](https://github.com/Developerr86/linux/commit/ac1edee66) adds the P105's node with the A5X's ADT values;
+  at the ADT's <2 2 1> RAM latency the SFTL's checks caught corrupt reads (-EBADMSG), and <3 3 1> hung the kernel.
+  [220fd381](https://github.com/Developerr86/linux/commit/220fd3810)/[917df3e2](https://github.com/Developerr86/linux/commit/917df3e20)
+  settle on **<4 4 2>**: bench/memstress.c (2 threads × 120 s, 16 MiB written, copied and verified) 166 passes,
+  0 errors. Latency 64 KiB 15.8 ns, 256 KiB 27.6, 1 MiB 39.2 (from 81-164 off); data and instruction prefetch
+  ([c8f9cab9](https://github.com/Developerr86/linux/commit/c8f9cab9e)) cost nothing measurable and match the ADT.
+- **NEON turned copy** ([d90efddd](https://github.com/Developerr86/linux/commit/d90efddd0)): simpledrm transposes
+  4×4 blocks with VTRN for the rotation-90 tiles; checked against the scalar path on 2000 random tiles (0 wrong
+  pixels). Full-screen copy 73.6 → 28.6 ms.
+- **Buttons** ([59cc455a](https://github.com/Developerr86/linux/commit/59cc455a1)): gpio-keys from the ADT's
+  `/buttons` (Home, Hold, volume) and the side switch. Every press arrived (overlaps
+  [linux#152](https://github.com/OrchardLinux/linux/pull/152)).
+- **Rotation** ([65192f2c](https://github.com/Developerr86/linux/commit/65192f2c4)): simpledrm offers a turned
+  scanout in its own shape too (2048×1536, copied unturned) and a `flip` that turns either mode 180° and reverses the
+  scanout in place. Turning the output in labwc instead cost pixman ~3× per frame (2.5 s of labwc CPU for the turn,
+  0.3 s per full frame afterwards). The accelerometer node
+  ([4e69753e](https://github.com/Developerr86/linux/commit/4e69753e0)) is the same as
+  [linux#137](https://github.com/OrchardLinux/linux/pull/137), merged meanwhile from @alistairreay.
+- **GPU groundwork** (parked): the A5's `apple-sgx` powers the SGX543MP4 (4 cores, rev 1.2.2) and boots Apple's
+  microkernel; its 2D engine filled 64×64 in 617 µs. As a display copy it gave no felt gain (the copy was ~7 % of a
+  core), so it stays off.
+
+### Image (Omarchy A, armv7h)
+All tried live first (RAM overlay), then built into the image by `make-root-image.sh`.
+- **Boot:** omarchy-pacman-init masked (4 min of keyring CPU each boot on a read-only root); ConditionNeedsUpdate
+  stamps; tmpfiles-clean, udiskie and udisks2 off (no USB storage); a seeded first login.
+- **Process storms** from a measuring boot (9,899 execs in 17.5 min): the battery panel ran a 0.54 s status script
+  every second (2,701 runs), Menu.qml re-ran every guard in a login shell per reload, the picker pinged with a new Qt
+  process every 0.1 s, auto-brightness started Python per query. All bounded or answered without a process.
+- **The drawer in one piece** (`j2a-shell/drawer-fast.py`): it laid itself out from its unmapped window (0, then
+  part, then full size: 3-4 rebuilds of every page per open). It now lays out from the screen, is opaque below the
+  bar (labwc culls what's under it), shows complete in its first frame and unmaps at once. The wallpaper's window is
+  opaque too (labwc −20 % per full-screen frame).
+- **The shell's QML compiled ahead** (`qs-unitcache/`): Qt's disk cache refused Quickshell's `qs:@` URLs, so 111 core
+  files were recompiled at every start. A 30 KB preload registers Qt's unit-cache hook and serves `qmlcachegen` units
+  built with the image (225 files, exact mtime match, otherwise Qt compiles as before): 187 served, 0 compiled.
+- **Firefox defaults** (`j2a-firefox/`, AutoConfig `defaultPref`, user-changeable): no Fission, no preallocated
+  process, memory cache only, no telemetry/studies/Pocket/sponsored feeds/local AI, no speculative connections,
+  accessibility off; plus a never-browsed starter profile with its startup cache.
+- **Rotation** (`j2a-rotate/`): omarchy-a's rotation daemon picks simpledrm's mode and flip instead of a labwc
+  transform, and turns touch with a libinput calibration matrix (`labwc --reconfigure`). The lock screen's hidden
+  wallpaper copy decoded the WebP again on every turn (5.5 s of CPU); it and the lock view now share one square
+  decode (0.4 s of shell CPU per turn). The side switch sets omarchy's rotation lock (as iOS's "Lock Rotation");
+  `~/.config/omarchy/side-switch` = `mute` gives it back to the mute.
+- **Usability:** Home as on iOS (one press home, two the overview), a bottom swipe of any length opens the drawer,
+  Power goes dark without a PIN, the Wi-Fi password prompt keeps focus while the list refreshes, Settings' Wi-Fi page
+  no longer rebuilds every row per scan (Settings 40-80 s → ~2 s), brightness seeded at 40 % (full brightness costs
+  ~1.5 A, the heat that was blamed on the SoC).
+
 ## Open
 
-- **Touch:** apple-z2 should report all contacts lifted when a frame is bad or lost.
-- **Speed:**
-  - a half-resolution simpledrm presentation (768×1024, pixels doubled in the copy; `omarchy-panel-scale` already gives
-    768×1024 scale 1);
-  - in the J2A image: reduceMotion on by default, a picker that waits on its own process instead of spawning pings, no
-    brightness poll;
-  - longer term, GPU support for the SGX543MP4.
-- **SSH and USB networking:** add dropbear and busybox to the image.
-
-- Wi-Fi association, audio, buttons and battery are untested on J2A (J1 has them from Cascadia). Bluetooth has no
-  kernel support yet: the BCM4330's Bluetooth half is on a UART and needs hci_uart (BCM), a DT node, BT_REG_ON and a `.hcd`.
+The iPad is usable for light work now, but most of the hardware and the speed work are still in progress:
+- **GPU:** the most important. The kernel side runs (power, Apple's microkernel, a render node), but there is no
+  SGX (Series5XT) userspace driver: GLES2 through Mesa has to be written. It would help the shell (Qt Quick) and
+  video, not Firefox (WebRender needs GLES 3) or GTK 4.
+- **Sound:** the CS42L63 plays and records on @alistairreay's unit; not yet on this image (no PipeWire in the session).
+- **Camera:** H4ISP capture shown by [linux#140](https://github.com/OrchardLinux/linux/pull/140); not on this image.
+- **Bluetooth:** BCM4330B1 patchram from iOS scans BLE on @alistairreay's unit; needs the recipe and an image path here.
+- **Writing the flash:** the NAND driver and SFTL read only; the root is written from iOS and runs read-only with a
+  RAM overlay, so nothing persists across boots. A writer for 8 KiB pages is not started.
+- **Performance and battery:** Firefox is still slow (software WebRender on two A9 cores, ~40 s of CPU to start);
+  GPU idle power (runtime PM), the SoC die sensor, the USB charge grant, suspend.
+- **Upstreaming:** the kernel changes above as OrchardLinux/linux PRs; the shell and image changes as omarchy-a PRs;
+  the 8 KiB SFTL port and the NAND driver into `mtd-apple-h2fmi`.
 - Orchard's own clang kernel build has not booted on J2A (the loader's hooks are GCC 11.4's).
-- The NAND driver should move into `mtd-apple-h2fmi` (page size and CE per lane), and the SFTL port upstream.
-- A writer for 8 KiB pages (append, footers and checkpoints at two chunks a page) is not started. The read-only root
-  does not need one.
